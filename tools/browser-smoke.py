@@ -159,7 +159,7 @@ def main() -> None:
         wrong_way = command(
             "Runtime.evaluate",
             {
-                "expression": "(()=>{const i=player.trackIndex,d=trackDirs[i],old={vx:player.vx,vz:player.vz,t:player.wrongWayTimer,a:player.wrongWayActive};player.wrongWayTimer=0;player.wrongWayActive=false;document.getElementById('wrongWay').classList.remove('show');player.vx=-d.x*16;player.vz=-d.z*16;updateWrongWayState(player,1.1);const shown=player.wrongWayActive&&document.getElementById('wrongWay').classList.contains('show');player.vx=d.x*16;player.vz=d.z*16;updateWrongWayState(player,1);const cleared=!player.wrongWayActive&&!document.getElementById('wrongWay').classList.contains('show');player.vx=old.vx;player.vz=old.vz;player.wrongWayTimer=old.t;player.wrongWayActive=old.a;document.getElementById('wrongWay').classList.toggle('show',old.a);return shown&&cleared;})()",
+                "expression": "(()=>{const i=player.trackIndex,d=trackDirs[i],old={vx:player.vx,vz:player.vz,l:player.lateral,t:player.wrongWayTimer,a:player.wrongWayActive};player.lateral=0;player.wrongWayTimer=0;player.wrongWayActive=false;document.getElementById('wrongWay').classList.remove('show');player.vx=-d.x*16;player.vz=-d.z*16;updateWrongWayState(player,1.1);const shown=player.wrongWayActive&&document.getElementById('wrongWay').classList.contains('show');player.vx=d.x*16;player.vz=d.z*16;updateWrongWayState(player,1);const cleared=!player.wrongWayActive&&!document.getElementById('wrongWay').classList.contains('show');player.vx=old.vx;player.vz=old.vz;player.lateral=old.l;player.wrongWayTimer=old.t;player.wrongWayActive=old.a;document.getElementById('wrongWay').classList.toggle('show',old.a);return shown&&cleared;})()",
                 "returnByValue": True,
             },
         )
@@ -171,7 +171,7 @@ def main() -> None:
         result = command(
             "Runtime.evaluate",
             {
-                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const right=rect('tRight'),oil=rect('tOil');return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,vehicleOpticsReady:vehicleOpticsAtlas.complete,racewayLandmarksReady:racewayLandmarksAtlas.complete,biomeFoliageReady:biomeFoliageAtlas.complete,wrongWayElement:!!document.getElementById('wrongWay'),cameraDistance:Number(camera.position.distanceTo(player.pos).toFixed(2)),landscapeHalf:LANDSCAPE_HALF,landscapeBaseReady:worldGroup.children.some(x=>x.userData&&x.userData.landscapeBase),raceLandmarkCount,jumpZoneCount:jumpZones.length,vegetationInstanceCount,airPhysicsReady:typeof player.airVelY==='number',driftAssistReady:typeof player.driftAssist==='number',speedFxReady:!!document.getElementById('speedlines'),windAudioReady:!!audioMgr.windGain,viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
+                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const meshCount=o=>{let n=0;o.traverse(x=>{if(x.isMesh&&x.visible)n++});return n};const right=rect('tRight'),oil=rect('tOil'),aiMeshes=cars.filter(c=>!c.isPlayer).map(c=>meshCount(c.mesh));return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,vehicleOpticsReady:vehicleOpticsAtlas.complete,performanceDetailReady:performanceDetailAtlas.complete,racewayLandmarksReady:racewayLandmarksAtlas.complete,biomeFoliageReady:biomeFoliageAtlas.complete,wrongWayElement:!!document.getElementById('wrongWay'),cameraDistance:Number(camera.position.distanceTo(player.pos).toFixed(2)),landscapeHalf:LANDSCAPE_HALF,landscapeBaseReady:worldGroup.children.some(x=>x.userData&&x.userData.landscapeBase),raceLandmarkCount,actionSetpieceCount,jumpZoneCount:jumpZones.length,vegetationInstanceCount,airPhysicsReady:typeof player.airVelY==='number',driftAssistReady:typeof player.driftAssist==='number',speedFxReady:!!document.getElementById('speedlines'),windAudioReady:!!audioMgr.windGain,playerMeshes:meshCount(player.mesh),aiMeshMax:Math.max(...aiMeshes),drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,pixelRatio:renderer.getPixelRatio(),shadowEnabled:renderer.shadowMap.enabled,frameTimeAvg:Number(frameTimeAvg.toFixed(2)),qualityAdjustments,viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
                 "returnByValue": True,
             },
         )
@@ -188,10 +188,17 @@ def main() -> None:
             raise RuntimeError(f"Expanded landscape did not initialize: {state_payload}")
         if state_payload.get("raceLandmarkCount", 0) < 6 or not state_payload.get("racewayLandmarksReady"):
             raise RuntimeError(f"Raceway landmarks did not initialize: {state_payload}")
-        if state_payload.get("jumpZoneCount", 0) < 2 or not state_payload.get("airPhysicsReady"):
+        if state_payload.get("jumpZoneCount", 0) < 3 or not state_payload.get("airPhysicsReady"):
             raise RuntimeError(f"Jump system did not initialize: {state_payload}")
-        if state_payload.get("vegetationInstanceCount", 0) < 50 or not state_payload.get("biomeFoliageReady"):
+        if state_payload.get("vegetationInstanceCount", 0) < 100 or not state_payload.get("biomeFoliageReady"):
             raise RuntimeError(f"Vegetation pass did not initialize: {state_payload}")
+        if state_payload.get("actionSetpieceCount", 0) < 4 or not state_payload.get("performanceDetailReady"):
+            raise RuntimeError(f"Action setpieces or performance atlas did not initialize: {state_payload}")
+        if state_payload.get("isTouch") and (state_payload.get("shadowEnabled") or state_payload.get("aiMeshMax", 99) > 24):
+            raise RuntimeError(f"Mobile rendering budget was exceeded: {state_payload}")
+        draw_call_budget = 300 if state_payload.get("isTouch") else 400
+        if state_payload.get("drawCalls", 9999) > draw_call_budget or state_payload.get("triangles", 999999) > 70000:
+            raise RuntimeError(f"Scene rendering budget was exceeded: {state_payload}")
         if not state_payload.get("driftAssistReady") or not state_payload.get("speedFxReady") or not state_payload.get("windAudioReady"):
             raise RuntimeError(f"Driving feel systems did not initialize: {state_payload}")
 
@@ -235,7 +242,7 @@ def main() -> None:
             all_tracks = command(
                 "Runtime.evaluate",
                 {
-                    "expression": "JSON.stringify(TRACKS.map(cfg=>{buildTrack(cfg);return{id:cfg.id,jumps:jumpZones.length,vegetation:vegetationInstanceCount,landmarks:raceLandmarkCount}}))",
+                    "expression": "JSON.stringify(TRACKS.map(cfg=>{buildTrack(cfg);return{id:cfg.id,jumps:jumpZones.length,vegetation:vegetationInstanceCount,landmarks:raceLandmarkCount,action:actionSetpieceCount}}))",
                     "returnByValue": True,
                 },
             )
@@ -243,9 +250,10 @@ def main() -> None:
             all_tracks_payload = json.loads(all_tracks_value)
             print(f"allTracks={all_tracks_value}")
             if len(all_tracks_payload) != 7 or any(
-                track.get("jumps", 0) < 2
-                or track.get("vegetation", 0) < 50
+                track.get("jumps", 0) < 3
+                or track.get("vegetation", 0) < 100
                 or track.get("landmarks", 0) < 6
+                or track.get("action", 0) < 4
                 for track in all_tracks_payload
             ):
                 raise RuntimeError(f"A track failed the environment checks: {all_tracks_payload}")
