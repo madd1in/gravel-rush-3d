@@ -19,6 +19,9 @@ Danach `http://localhost:8000` öffnen.
 - Streckenspezifische MP3-Hintergrundmusik für Wald, Schnee/Eis, Wüste, Neon und Schlamm
 - Stadt-Texturatlas für Fahrbahn, Pflaster und Randflächen der Neon-Strecke
 - Stadt-Requisiten aus einem Sprite-Atlas entlang der Neon-Strecke
+- Generierter 2×2-Rallye-Atlas für Waldschotter, Wüstenerde, Schlamm und Schnee/Eis
+
+Die Rally Edition ergänzt außerdem Safe-Area-fähige mobile Daumensteuerung, eine ruhigere dynamische Chase-Kamera, geschwindigkeitsabhängige Lenkung und detailliertere Fahrzeugvarianten.
 
 ## Steuerung
 
