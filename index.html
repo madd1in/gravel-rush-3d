@@ -274,10 +274,10 @@
 
 <div id="vignette"></div><div id="boostFx"></div><div id="speedlines"></div><div id="scanlines"></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="vendor/three.min.js"></script>
 <script>
 'use strict';
-if(!window.THREE){document.body.innerHTML='<div style="color:#fff;padding:40px;font-family:sans-serif">Three.js konnte nicht geladen werden – Internet prüfen.</div>';throw new Error('no three');}
+if(!window.THREE){document.body.innerHTML='<div style="color:#fff;padding:40px;font-family:sans-serif">Die lokale Three.js-Spieldatei fehlt – Seite neu laden.</div>';throw new Error('no three');}
 
 const TAU=Math.PI*2, TOTAL_LAPS=3, ROAD_HALF=9, SHOULDER_HALF=16, TERRAIN_HALF=70;
 const SLOPE_IN=SHOULDER_HALF-0.5, SLOPE_OUT=SHOULDER_HALF+7, DROP_DEEP=-3.6;
@@ -331,11 +331,27 @@ const THEMES={
   mud:{id:'mud',label:'Schlamm',sky:0x6b6257,fog:0x5f5344,fogNear:90,fogFar:500,ground:0x4a3826,shoulder:0x3d2f1f,roadCss:'#4b3a2a',edgeCss:'#2f2314',sun:0xffe0b0,sunIntensity:0.8,hemi:0.7,gripOn:0.15,gripOff:0.42,speed:0.96,dust:0x5b4327,objects:'forest'},
   ice:{id:'ice',label:'Eis',sky:0xbfeaff,fog:0xdff6ff,fogNear:110,fogFar:580,ground:0xcfeeff,shoulder:0xaad4ee,roadCss:'#bfe6f7',edgeCss:'#eaffff',sun:0xffffff,sunIntensity:1.15,hemi:1.05,gripOn:0.25,gripOff:0.55,speed:0.92,dust:0xdff6ff,objects:'snow'}
 };
+const TRACK_MUSIC={
+  forest:'assets/audio/cliffline-run.mp3',
+  snow:'assets/audio/black-ice-apex.mp3',
+  desert:'assets/audio/dust-run-riot.mp3',
+  neon:'assets/audio/neon-heist-run.mp3',
+  mud:'assets/audio/mudline-overdrive.mp3',
+  matsch:'assets/audio/mudline-overdrive.mp3',
+  ice:'assets/audio/black-ice-apex.mp3'
+};
 const CHEV_COLORS={1:'#ff2e2e',2:'#ff5b2e',3:'#fb923c',4:'#facc15',5:'#84cc16',6:'#22c55e'};
 
 function clamp(v,a,b){return v<a?a:(v>b?b:v);}
 function lerp(a,b,t){return a+(b-a)*t;}
 function rand(a,b){return a+Math.random()*(b-a);}
+function groundDrop(lateral){
+  const distance=Math.abs(lateral);
+  if(distance<=SLOPE_IN)return 0;
+  if(distance>=SLOPE_OUT)return DROP_DEEP;
+  const t=(distance-SLOPE_IN)/(SLOPE_OUT-SLOPE_IN);
+  return DROP_DEEP*(t*t*(3-2*t));
+}
 function normAngle(a){while(a>Math.PI)a-=TAU;while(a<-Math.PI)a+=TAU;return a;}
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
 function formatTime(t){if(t===null||t===undefined)return'--';const m=Math.floor(t/60),s=Math.floor(t%60),ms=Math.floor((t%1)*1000);return`${m}:${String(s).padStart(2,'0')}.${String(ms).padStart(3,'0')}`;}
@@ -343,7 +359,10 @@ function signedAngleBetweenDirs(a,b){return Math.atan2(a.x*b.z-a.z*b.x,a.x*b.x+a
 
 /* ================= Audio ================= */
 class AudioManager{
-  constructor(){this.ctx=null;this.musicEnabled=true;this.sfxEnabled=true;this.musicTimer=null;this.musicStep=0;this.nextNoteTime=0;this.tempo=148;this.intensity=0;}
+  constructor(){
+    this.ctx=null;this.musicEnabled=true;this.sfxEnabled=true;this.musicTimer=null;this.musicStep=0;this.nextNoteTime=0;this.tempo=148;this.intensity=0;
+    this.musicAudio=new Audio();this.musicAudio.loop=true;this.musicAudio.preload='auto';this.musicAudio.volume=0.34;
+  }
   init(){
     if(this.ctx){if(this.ctx.state==='suspended')this.ctx.resume();return;}
     try{
@@ -394,9 +413,20 @@ class AudioManager{
   lapJingle(){this.beep(660,0.09,'square',0.035);this.beep(880,0.09,'square',0.035,0.09);this.beep(990,0.09,'square',0.035,0.18);this.beep(1320,0.16,'square',0.04,0.27);}
   recordSting(){this.beep(1320,0.10,'square',0.04,0.42);this.beep(1760,0.20,'square',0.04,0.54);}
   finalLapSting(){this.beep(880,0.12,'square',0.04,0.1);this.beep(880,0.12,'square',0.04,0.26);this.beep(1320,0.24,'square',0.045,0.42);}
-  startMusic(){if(!this.ctx)return;this.stopMusic();if(!this.musicEnabled)return;
+  startMusic(trackId){
+    this.stopMusic();if(!this.musicEnabled)return;
+    const id=trackId||(currentTrackCfg&&currentTrackCfg.id)||selectedTrackId;
+    const src=TRACK_MUSIC[id]||TRACK_MUSIC.forest;
+    this.musicAudio.src=src;this.musicAudio.currentTime=0;
+    const playback=this.musicAudio.play();
+    if(playback)playback.catch(()=>this.startSynthMusic());
+  }
+  startSynthMusic(){if(!this.ctx||!this.musicEnabled)return;
     this.musicStep=0;this.nextNoteTime=this.ctx.currentTime+0.1;this.musicTimer=setInterval(()=>this.scheduleMusic(),25);}
-  stopMusic(){if(this.musicTimer)clearInterval(this.musicTimer);this.musicTimer=null;}
+  stopMusic(){
+    if(this.musicTimer)clearInterval(this.musicTimer);this.musicTimer=null;
+    if(this.musicAudio){this.musicAudio.pause();this.musicAudio.currentTime=0;}
+  }
   scheduleMusic(){if(!this.ctx||!this.musicEnabled){this.stopMusic();return;}
     while(this.nextNoteTime<this.ctx.currentTime+0.12){
       this.playMusicStep(this.musicStep,this.nextNoteTime);
@@ -661,6 +691,30 @@ function makeRoadTexture(){
   tex.wrapS=tex.wrapT=THREE.RepeatWrapping;tex.anisotropy=maxAniso;tex.magFilter=THREE.NearestFilter;
   return tex;
 }
+const cityGroundAtlas=new Image();cityGroundAtlas.src='assets/tiles/city-detail-atlas-v2.jpg';
+const cityPropsAtlas=new Image();cityPropsAtlas.src='assets/sprites/city-props-atlas-v1.png';
+function makeAtlasTileTexture(col,row){
+  const c=document.createElement('canvas');c.width=c.height=512;
+  const g=c.getContext('2d');g.fillStyle='#24262b';g.fillRect(0,0,c.width,c.height);
+  const tex=new THREE.CanvasTexture(c);tex.wrapS=tex.wrapT=THREE.RepeatWrapping;tex.anisotropy=maxAniso;
+  const draw=()=>{
+    const sw=cityGroundAtlas.naturalWidth/2,sh=cityGroundAtlas.naturalHeight/2;
+    g.clearRect(0,0,c.width,c.height);g.drawImage(cityGroundAtlas,col*sw,row*sh,sw,sh,0,0,c.width,c.height);tex.needsUpdate=true;
+  };
+  if(cityGroundAtlas.complete&&cityGroundAtlas.naturalWidth)draw();else cityGroundAtlas.addEventListener('load',draw,{once:true});
+  return tex;
+}
+function makeCityPropTexture(col,row){
+  const c=document.createElement('canvas');c.width=c.height=256;
+  const g=c.getContext('2d');
+  const tex=new THREE.CanvasTexture(c);tex.anisotropy=maxAniso;
+  const draw=()=>{
+    const sw=cityPropsAtlas.naturalWidth/4,sh=cityPropsAtlas.naturalHeight/4;
+    g.clearRect(0,0,c.width,c.height);g.drawImage(cityPropsAtlas,col*sw,row*sh,sw,sh,0,0,c.width,c.height);tex.needsUpdate=true;
+  };
+  if(cityPropsAtlas.complete&&cityPropsAtlas.naturalWidth)draw();else cityPropsAtlas.addEventListener('load',draw,{once:true});
+  return tex;
+}
 function makeCheckeredTexture(){
   const c=document.createElement('canvas');c.width=128;c.height=32;
   const g=c.getContext('2d');
@@ -867,7 +921,8 @@ function buildRoadEdgeReflectors(){
 }
 function buildRoadMeshes(){
   const id=theme.id;
-  const roadTex=makeRoadTexture();
+  const roadTex=id==='neon'?makeAtlasTileTexture(1,1):makeRoadTexture();
+  if(id==='neon')roadTex.repeat.set(3,1);
   const roadMaterial=new THREE.MeshStandardMaterial({map:roadTex,roughness:0.92,metalness:0.05,side:THREE.DoubleSide});
   if(id==='neon'){roadMaterial.emissive=new THREE.Color(0xffffff);roadMaterial.emissiveMap=roadTex;roadMaterial.emissiveIntensity=0.32;}
   if(id==='ice'){roadMaterial.metalness=0.42;roadMaterial.roughness=0.16;roadMaterial.emissive=new THREE.Color(0x224455);roadMaterial.emissiveIntensity=0.14;}
@@ -875,9 +930,9 @@ function buildRoadMeshes(){
   if(id==='snow'){roadMaterial.roughness=0.65;}
   if(id==='desert'){roadMaterial.roughness=0.95;}
 
-  const shTex=themeDither(theme.shoulder,0.12);shTex.repeat.set(2,1);
+  const shTex=id==='neon'?makeAtlasTileTexture(1,0):themeDither(theme.shoulder,0.12);shTex.repeat.set(2,1);
   const shoulderMaterial=new THREE.MeshStandardMaterial({map:shTex,roughness:1,side:THREE.DoubleSide});
-  const terrTex=themeDither(theme.ground,0.10);terrTex.repeat.set(6,1);
+  const terrTex=id==='neon'?makeAtlasTileTexture(0,0):themeDither(theme.ground,0.10);terrTex.repeat.set(6,1);
   const terrainMaterial=new THREE.MeshStandardMaterial({map:terrTex,roughness:1,side:THREE.DoubleSide});
   const bermColor=new THREE.Color(theme.shoulder);bermColor.offsetHSL(0,0,-0.10);
   const bermTex=themeDither(bermColor.getHex(),0.14);bermTex.repeat.set(2,1);
@@ -979,6 +1034,24 @@ function buildBirds(){
     worldGroup.add(b);birds.push(b);
   }
 }
+function buildCityProps(rng){
+  const specs=[
+    {col:3,row:0,w:4.2,h:5.4},
+    {col:0,row:2,w:7.2,h:5.0},
+    {col:1,row:2,w:3.5,h:7.0},
+    {col:3,row:3,w:4.4,h:5.4}
+  ];
+  const materials=specs.map(s=>new THREE.SpriteMaterial({map:makeCityPropTexture(s.col,s.row),transparent:true,alphaTest:0.04,depthWrite:false}));
+  const n=trackPoints.length;
+  for(let i=18;i<n;i+=28){
+    if(rng()>0.82)continue;
+    const specIndex=Math.floor(rng()*specs.length),spec=specs[specIndex];
+    const side=(i%56===0)?-1:1,lat=SHOULDER_HALF+2+rng()*7;
+    const p=trackPoints[i],r=trackRights[i],sprite=new THREE.Sprite(materials[specIndex]);
+    sprite.position.set(p.x+r.x*lat*side,p.y+groundDrop(lat)+spec.h*0.48,p.z+r.z*lat*side);
+    sprite.scale.set(spec.w,spec.h,1);worldGroup.add(sprite);
+  }
+}
 function buildEnvironment(rng){
   const n=trackPoints.length,dummy=new THREE.Object3D(),obj=theme.objects;
   const cx0=(trackBounds.minX+trackBounds.maxX)/2,cz0=(trackBounds.minZ+trackBounds.maxZ)/2;
@@ -1057,6 +1130,7 @@ function buildEnvironment(rng){
     cyan.count=cyanIdx;mag.count=magIdx;
     cyan.instanceMatrix.needsUpdate=true;mag.instanceMatrix.needsUpdate=true;
     worldGroup.add(cyan,mag);
+    buildCityProps(rng);
   }
 
   const bushColor=obj==='snow'||theme.id==='ice'?0xdfefff:(theme.id==='mud'?0x3b4a2a:(theme.id==='desert'?0x7a6a4a:0x275d2a));
@@ -2062,7 +2136,7 @@ function goToMenu(){
 function startRace(trackId){
   const cfg=TRACKS.find(t=>t.id===trackId)||TRACKS[0];
   audioMgr.init();
-  if(audioMgr.musicEnabled)audioMgr.startMusic();
+  if(audioMgr.musicEnabled)audioMgr.startMusic(cfg.id);
   buildTrack(cfg);
   createCars();
   raceTime=0;lapStartTime=0;
