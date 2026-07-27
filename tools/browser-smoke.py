@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import base64
 import shutil
 import socket
 import subprocess
@@ -22,6 +23,7 @@ URL = os.environ.get("GRAVEL_RUSH_URL", "https://madd1in.github.io/gravel-rush-3
 def main() -> None:
     game_url = URL
     track_id = os.environ.get("GRAVEL_RUSH_TRACK", "forest")
+    mobile = os.environ.get("GRAVEL_RUSH_MOBILE") == "1"
     server_proc = None
     if os.environ.get("GRAVEL_RUSH_LOCAL") == "1":
         with socket.socket() as probe:
@@ -47,18 +49,21 @@ def main() -> None:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     profile = Path(tempfile.mkdtemp(prefix="gravel-rush-smoke-"))
+    chrome_args = [
+        str(CHROME),
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--remote-allow-origins=*",
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={profile}",
+    ]
+    if mobile:
+        chrome_args.extend(["--window-size=844,390", "--touch-events=enabled", "--force-device-scale-factor=1"])
+    chrome_args.append(game_url)
     proc = subprocess.Popen(
-        [
-            str(CHROME),
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--remote-allow-origins=*",
-            f"--remote-debugging-port={port}",
-            f"--user-data-dir={profile}",
-            game_url,
-        ],
+        chrome_args,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW,
@@ -125,10 +130,21 @@ def main() -> None:
         )
         time.sleep(8)
         ws.settimeout(35)
+        if mobile:
+            controls = command(
+                "Runtime.evaluate",
+                {
+                    "expression": "(()=>{const b=document.getElementById('tLeft');b.dispatchEvent(new PointerEvent('pointerdown',{pointerId:41,bubbles:true}));const down=touch.left&&b.classList.contains('pressed');b.dispatchEvent(new PointerEvent('pointerup',{pointerId:41,bubbles:true}));return down&&!touch.left&&!b.classList.contains('pressed');})()",
+                    "returnByValue": True,
+                },
+            )
+            if controls.get("result", {}).get("result", {}).get("value") is not True:
+                raise RuntimeError(f"Mobile control press/release failed: {controls}")
+            print("mobileControls=passed")
         result = command(
             "Runtime.evaluate",
             {
-                "expression": "JSON.stringify({state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete})",
+                "expression": "JSON.stringify({state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete})",
                 "returnByValue": True,
             },
         )
@@ -137,6 +153,12 @@ def main() -> None:
             print(json.dumps(evaluated["exceptionDetails"], indent=2))
             raise SystemExit(1)
         print(evaluated.get("result", {}).get("value", "no result"))
+
+        screenshot_path = os.environ.get("GRAVEL_RUSH_SCREENSHOT")
+        if screenshot_path:
+            shot = command("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
+            Path(screenshot_path).write_bytes(base64.b64decode(shot["result"]["data"]))
+            print(f"screenshot={screenshot_path}")
 
         errors = []
         for event in events:
