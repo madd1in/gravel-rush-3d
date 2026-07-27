@@ -1785,7 +1785,7 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
     rimRing.rotation.y=Math.PI/2;
     const caliper=new THREE.Mesh(new THREE.BoxGeometry(0.15,0.3,0.12),caliperMat);
     caliper.position.set(0,0.12,0.1);
-    spin.add(tire,rim);if(microDetail)spin.add(hub,rimRing);pivot.add(spin);if(microDetail)pivot.add(caliper);group.add(pivot);
+    spin.add(tire);if(!mobileOpponent)spin.add(rim);if(microDetail)spin.add(hub,rimRing);pivot.add(spin);if(microDetail)pivot.add(caliper);group.add(pivot);
     return{pivot,spin};
   }
   const fl=addWheel(-0.98,1.36),fr=addWheel(0.98,1.36),rl=addWheel(-0.98,-1.36),rr=addWheel(0.98,-1.36);
@@ -1794,7 +1794,7 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
   const flameL=new THREE.Mesh(new THREE.ConeGeometry(0.24,1.2,8),flameMat);
   flameL.rotation.x=Math.PI/2;flameL.position.set(-0.45,0.41,-2.4);flameL.visible=false;
   const flameR=flameL.clone();flameR.position.x=0.45;
-  group.add(flameL,flameR);
+  if(!mobileOpponent)group.add(flameL,flameR);
 
   const shieldMesh=new THREE.Mesh(new THREE.TorusGeometry(2.8,0.18,8,24),
     new THREE.MeshBasicMaterial({color:0x60a5fa,transparent:true,opacity:0.4}));
