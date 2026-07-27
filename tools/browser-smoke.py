@@ -25,6 +25,7 @@ def main() -> None:
     track_id = os.environ.get("GRAVEL_RUSH_TRACK", "forest")
     mobile = os.environ.get("GRAVEL_RUSH_MOBILE") == "1"
     portrait = os.environ.get("GRAVEL_RUSH_ORIENTATION") == "portrait"
+    capture_wrong_way = os.environ.get("GRAVEL_RUSH_CAPTURE_WRONG_WAY") == "1"
     server_proc = None
     if os.environ.get("GRAVEL_RUSH_LOCAL") == "1":
         with socket.socket() as probe:
@@ -153,10 +154,22 @@ def main() -> None:
             if controls.get("result", {}).get("result", {}).get("value") is not True:
                 raise RuntimeError(f"Mobile control press/release failed: {controls}")
             print("mobileControls=passed")
+        wrong_way = command(
+            "Runtime.evaluate",
+            {
+                "expression": "(()=>{const i=player.trackIndex,d=trackDirs[i],old={vx:player.vx,vz:player.vz,t:player.wrongWayTimer,a:player.wrongWayActive};player.wrongWayTimer=0;player.wrongWayActive=false;document.getElementById('wrongWay').classList.remove('show');player.vx=-d.x*16;player.vz=-d.z*16;updateWrongWayState(player,1.1);const shown=player.wrongWayActive&&document.getElementById('wrongWay').classList.contains('show');player.vx=d.x*16;player.vz=d.z*16;updateWrongWayState(player,1);const cleared=!player.wrongWayActive&&!document.getElementById('wrongWay').classList.contains('show');player.vx=old.vx;player.vz=old.vz;player.wrongWayTimer=old.t;player.wrongWayActive=old.a;document.getElementById('wrongWay').classList.toggle('show',old.a);return shown&&cleared;})()",
+                "returnByValue": True,
+            },
+        )
+        if wrong_way.get("result", {}).get("result", {}).get("value") is not True:
+            raise RuntimeError(f"Wrong-way warning trigger/recovery failed: {wrong_way}")
+        print("wrongWayWarning=passed")
+        if capture_wrong_way:
+            command("Runtime.evaluate", {"expression": "document.getElementById('wrongWay').classList.add('show')"})
         result = command(
             "Runtime.evaluate",
             {
-                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const right=rect('tRight'),oil=rect('tOil');return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
+                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const right=rect('tRight'),oil=rect('tOil');return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,vehicleOpticsReady:vehicleOpticsAtlas.complete,wrongWayElement:!!document.getElementById('wrongWay'),viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
                 "returnByValue": True,
             },
         )
