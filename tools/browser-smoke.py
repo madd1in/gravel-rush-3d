@@ -169,7 +169,7 @@ def main() -> None:
         result = command(
             "Runtime.evaluate",
             {
-                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const right=rect('tRight'),oil=rect('tOil');return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,vehicleOpticsReady:vehicleOpticsAtlas.complete,wrongWayElement:!!document.getElementById('wrongWay'),viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
+                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const right=rect('tRight'),oil=rect('tOil');return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,vehicleOpticsReady:vehicleOpticsAtlas.complete,racewayLandmarksReady:racewayLandmarksAtlas.complete,wrongWayElement:!!document.getElementById('wrongWay'),cameraDistance:Number(camera.position.distanceTo(player.pos).toFixed(2)),landscapeHalf:LANDSCAPE_HALF,landscapeBaseReady:worldGroup.children.some(x=>x.userData&&x.userData.landscapeBase),raceLandmarkCount,viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
                 "returnByValue": True,
             },
         )
@@ -177,7 +177,15 @@ def main() -> None:
         if evaluated.get("exceptionDetails"):
             print(json.dumps(evaluated["exceptionDetails"], indent=2))
             raise SystemExit(1)
-        print(evaluated.get("result", {}).get("value", "no result"))
+        result_value = evaluated.get("result", {}).get("value", "no result")
+        print(result_value)
+        state_payload = json.loads(result_value)
+        if state_payload.get("cameraDistance", 99) > 8.5:
+            raise RuntimeError(f"Chase camera is too far from the car: {state_payload['cameraDistance']}")
+        if not state_payload.get("landscapeBaseReady") or state_payload.get("landscapeHalf", 0) < 120:
+            raise RuntimeError(f"Expanded landscape did not initialize: {state_payload}")
+        if state_payload.get("raceLandmarkCount", 0) < 6 or not state_payload.get("racewayLandmarksReady"):
+            raise RuntimeError(f"Raceway landmarks did not initialize: {state_payload}")
 
         screenshot_path = os.environ.get("GRAVEL_RUSH_SCREENSHOT")
         if screenshot_path:
