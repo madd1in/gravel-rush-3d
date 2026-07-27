@@ -24,6 +24,7 @@ def main() -> None:
     game_url = URL
     track_id = os.environ.get("GRAVEL_RUSH_TRACK", "forest")
     mobile = os.environ.get("GRAVEL_RUSH_MOBILE") == "1"
+    portrait = os.environ.get("GRAVEL_RUSH_ORIENTATION") == "portrait"
     server_proc = None
     if os.environ.get("GRAVEL_RUSH_LOCAL") == "1":
         with socket.socket() as probe:
@@ -60,7 +61,10 @@ def main() -> None:
         f"--user-data-dir={profile}",
     ]
     if mobile:
-        chrome_args.extend(["--window-size=844,390", "--touch-events=enabled", "--force-device-scale-factor=1"])
+        viewport = "390,844" if portrait else "844,390"
+        chrome_args.extend([f"--window-size={viewport}", "--touch-events=enabled", "--force-device-scale-factor=1"])
+    else:
+        chrome_args.append("--window-size=1280,800")
     chrome_args.append(game_url)
     proc = subprocess.Popen(
         chrome_args,
@@ -101,6 +105,14 @@ def main() -> None:
 
         command("Runtime.enable")
         command("Page.enable")
+        if mobile:
+            width, height = ((390, 844) if portrait else (844, 390))
+            command(
+                "Emulation.setDeviceMetricsOverride",
+                {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": True},
+            )
+            command("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5})
+            command("Page.reload")
         deadline = time.time() + 75
         while time.time() < deadline:
             ready = command(
@@ -144,7 +156,7 @@ def main() -> None:
         result = command(
             "Runtime.evaluate",
             {
-                "expression": "JSON.stringify({state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete})",
+                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const right=rect('tRight'),oil=rect('tOil');return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
                 "returnByValue": True,
             },
         )
