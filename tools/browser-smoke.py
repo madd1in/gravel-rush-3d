@@ -121,7 +121,7 @@ def main() -> None:
             ready = command(
                 "Runtime.evaluate",
                 {
-                    "expression": "document.readyState === 'complete' && !!document.getElementById('startBtn')",
+                    "expression": "document.readyState !== 'loading' && !!document.getElementById('startBtn') && typeof THREE === 'object' && typeof state === 'string'",
                     "returnByValue": True,
                 },
             )
@@ -171,7 +171,7 @@ def main() -> None:
         result = command(
             "Runtime.evaluate",
             {
-                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const meshCount=o=>{let n=0;o.traverse(x=>{if(x.isMesh&&x.visible)n++});return n};const right=rect('tRight'),oil=rect('tOil'),aiMeshes=cars.filter(c=>!c.isPlayer).map(c=>meshCount(c.mesh));return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,vehicleOpticsReady:vehicleOpticsAtlas.complete,performanceDetailReady:performanceDetailAtlas.complete,racewayLandmarksReady:racewayLandmarksAtlas.complete,biomeFoliageReady:biomeFoliageAtlas.complete,wrongWayElement:!!document.getElementById('wrongWay'),cameraDistance:Number(camera.position.distanceTo(player.pos).toFixed(2)),landscapeHalf:LANDSCAPE_HALF,landscapeBaseReady:worldGroup.children.some(x=>x.userData&&x.userData.landscapeBase),raceLandmarkCount,actionSetpieceCount,jumpZoneCount:jumpZones.length,vegetationInstanceCount,airPhysicsReady:typeof player.airVelY==='number',driftAssistReady:typeof player.driftAssist==='number',speedFxReady:!!document.getElementById('speedlines'),windAudioReady:!!audioMgr.windGain,playerMeshes:meshCount(player.mesh),aiMeshMax:Math.max(...aiMeshes),drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,pixelRatio:renderer.getPixelRatio(),shadowEnabled:renderer.shadowMap.enabled,frameTimeAvg:Number(frameTimeAvg.toFixed(2)),qualityAdjustments,viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
+                "expression": "JSON.stringify((()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)}};const overlap=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;const meshCount=o=>{let n=0;o.traverse(x=>{if(x.isMesh&&x.visible)n++});return n};const right=rect('tRight'),oil=rect('tOil'),aiMeshes=cars.filter(c=>!c.isPlayer).map(c=>meshCount(c.mesh));return{state,track:currentTrackCfg&&currentTrackCfg.id,cars:cars.length,hasPlayer:!!player,isTouch,touchHidden:document.getElementById('touch').classList.contains('hidden'),menuHidden:document.getElementById('menu').classList.contains('hidden'),countdownHidden:document.getElementById('countdown').classList.contains('hidden'),music:audioMgr.musicAudio.currentSrc,cityTileReady:cityGroundAtlas.complete,cityPropsReady:cityPropsAtlas.complete,rallyTileReady:rallySurfaceAtlas.complete,vehicleDetailReady:vehicleDetailAtlas.complete,vehicleOpticsReady:vehicleOpticsAtlas.complete,performanceDetailReady:performanceDetailAtlas.complete,dreamcastArcadeReady:dreamcastArcadeAtlas.complete,racewayLandmarksReady:racewayLandmarksAtlas.complete,biomeFoliageReady:biomeFoliageAtlas.complete,wrongWayElement:!!document.getElementById('wrongWay'),cameraDistance:Number(camera.position.distanceTo(player.pos).toFixed(2)),landscapeHalf:LANDSCAPE_HALF,landscapeBaseReady:worldGroup.children.some(x=>x.userData&&x.userData.landscapeBase),raceLandmarkCount,actionSetpieceCount,arcadeSectionCount,jumpZoneCount:jumpZones.length,jumpSlopeMin:Number(Math.min(...jumpZones.map(z=>z.launchSlope||0)).toFixed(3)),vegetationInstanceCount,airPhysicsReady:typeof player.airVelY==='number',landingPhysicsReady:typeof player.landingCompression==='number',driftAssistReady:typeof player.driftAssist==='number',speedFxReady:!!document.getElementById('speedlines'),windAudioReady:!!audioMgr.windGain,playerMeshes:meshCount(player.mesh),aiMeshMax:Math.max(...aiMeshes),groundingOffset:Number((player.mesh.position.y-player.pos.y).toFixed(3)),drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,pixelRatio:renderer.getPixelRatio(),shadowEnabled:renderer.shadowMap.enabled,frameTimeAvg:Number(frameTimeAvg.toFixed(2)),qualityAdjustments,viewport:{w:innerWidth,h:innerHeight},rightOilOverlap:overlap(right,oil),rightButton:right,oilButton:oil}})())",
                 "returnByValue": True,
             },
         )
@@ -192,9 +192,13 @@ def main() -> None:
             raise RuntimeError(f"Jump system did not initialize: {state_payload}")
         if state_payload.get("vegetationInstanceCount", 0) < 100 or not state_payload.get("biomeFoliageReady"):
             raise RuntimeError(f"Vegetation pass did not initialize: {state_payload}")
-        if state_payload.get("actionSetpieceCount", 0) < 4 or not state_payload.get("performanceDetailReady"):
+        if state_payload.get("actionSetpieceCount", 0) < 4 or state_payload.get("arcadeSectionCount", 0) < 2 or not state_payload.get("performanceDetailReady") or not state_payload.get("dreamcastArcadeReady"):
             raise RuntimeError(f"Action setpieces or performance atlas did not initialize: {state_payload}")
-        if state_payload.get("isTouch") and (state_payload.get("shadowEnabled") or state_payload.get("aiMeshMax", 99) > 24):
+        if state_payload.get("jumpSlopeMin", 0) < 0.075 or not state_payload.get("landingPhysicsReady"):
+            raise RuntimeError(f"Ramp-coupled jump physics did not initialize: {state_payload}")
+        if state_payload.get("groundingOffset", 0) > -0.04:
+            raise RuntimeError(f"Vehicle grounding offset was not applied: {state_payload}")
+        if state_payload.get("isTouch") and (state_payload.get("shadowEnabled") or state_payload.get("aiMeshMax", 99) > 24 or state_payload.get("playerMeshes", 999) > 68):
             raise RuntimeError(f"Mobile rendering budget was exceeded: {state_payload}")
         draw_call_budget = 300 if state_payload.get("isTouch") else 400
         if state_payload.get("drawCalls", 9999) > draw_call_budget or state_payload.get("triangles", 999999) > 70000:
@@ -208,7 +212,7 @@ def main() -> None:
                 launched = command(
                     "Runtime.evaluate",
                     {
-                        "expression": "(()=>{const z=jumpZones[0],p=trackPoints[z.index],d=trackDirs[z.index];player.pos.set(p.x,p.y+0.05,p.z);player.trackIndex=z.index;player.angle=trackYaws[z.index];player.vx=d.x*38;player.vz=d.z*38;player.airborne=false;player.airtime=0;player.airVelY=0;player.jumpCooldown=0;updateTrackInfo(player,1/60,true);return player.airborne})()",
+                        "expression": "(()=>{const z=jumpZones[0],p=trackPoints[z.index],d=trackDirs[z.index];player.pos.set(p.x,p.y+0.05,p.z);player.trackIndex=z.index;player.angle=trackYaws[z.index];player.vx=d.x*38;player.vz=d.z*38;player.airborne=false;player.airtime=0;player.airVelY=0;player.jumpCooldown=0;camYaw=player.angle;camera.position.set(p.x-d.x*6.4,p.y+3.1,p.z-d.z*6.4);updateTrackInfo(player,1/60,true);return player.airborne})()",
                         "returnByValue": True,
                     },
                 )
@@ -222,7 +226,7 @@ def main() -> None:
         mechanics = command(
             "Runtime.evaluate",
             {
-                "expression": "JSON.stringify((()=>{const input={throttle:1,brake:0,steer:1,handbrake:true,boost:false,oil:false};const c={isPlayer:false,spinTime:0,phase:0,steerSmooth:0,throttleSmooth:1,angle:0,vx:0,vz:36,fSpeed:36,latSpeed:0,baseMaxSpeed:62,boostMaxSpeed:92,enginePower:46,brakePower:55,reversePower:14,reverseMax:12,steerRate:3.3,boost:100,tempBoostTime:0,shieldTime:0,onRoad:true,slope:0,boostPrevPhys:false,dirt:0,pitchAccel:0,pos:new THREE.Vector3(),airborne:false,driftAssist:0};for(let i=0;i<36;i++)updateCarPhysics(c,{...input},1/60);const zone=jumpZones[0],p=trackPoints[zone.index],d=trackDirs[zone.index],j={pos:new THREE.Vector3(p.x,p.y+0.05,p.z),trackIndex:zone.index,vx:d.x*32,vz:d.z*32,onRoad:true,jumpCooldown:0,airborne:false,airtime:0,airVelY:0,checkpoints:new Array(8).fill(false),lastProgress:0,lap:0,finished:false,gradient:0};updateTrackInfo(j,1/60);const jumpTriggered=j.airborne,jumpVelocity=j.airVelY;let maxJumpGap=0;for(let i=0;i<120&&j.airborne;i++){j.pos.x+=j.vx/60;j.pos.z+=j.vz/60;updateTrackInfo(j,1/60);maxJumpGap=Math.max(maxJumpGap,j.pos.y-j.groundY)}return{driftSlip:Number(Math.abs(c.latSpeed).toFixed(2)),driftAssist:Number(c.driftAssist.toFixed(2)),driftYawDeg:Number((Math.abs(c.angle)*180/Math.PI).toFixed(1)),jumpTriggered,jumpVelocity:Number(jumpVelocity.toFixed(2)),jumpLanded:jumpTriggered&&!j.airborne,maxJumpGap:Number(maxJumpGap.toFixed(2))}})())",
+                "expression": "JSON.stringify((()=>{const input={throttle:1,brake:0,steer:1,handbrake:true,boost:false,oil:false};const c={isPlayer:false,spinTime:0,phase:0,steerSmooth:0,throttleSmooth:1,angle:0,vx:0,vz:36,fSpeed:36,latSpeed:0,baseMaxSpeed:62,boostMaxSpeed:92,enginePower:46,brakePower:55,reversePower:14,reverseMax:12,steerRate:3.3,boost:100,tempBoostTime:0,shieldTime:0,onRoad:true,slope:0,boostPrevPhys:false,dirt:0,pitchAccel:0,pos:new THREE.Vector3(),airborne:false,driftAssist:0};for(let i=0;i<36;i++)updateCarPhysics(c,{...input},1/60);const driftSlip=Number(Math.abs(c.latSpeed).toFixed(2)),driftAssist=Number(c.driftAssist.toFixed(2)),driftYawDeg=Number((Math.abs(c.angle)*180/Math.PI).toFixed(1));const air={...c,airborne:true,onRoad:true,angle:0,vx:9,vz:34,latSpeed:9,fSpeed:34,steerSmooth:0,throttleSmooth:0,boostPrevPhys:false};updateCarPhysics(air,{throttle:0,brake:0,steer:0,handbrake:false,boost:false,oil:false},1/60);const airLatRetention=Number((Math.abs(air.latSpeed)/9).toFixed(3));const zone=jumpZones[0],p=trackPoints[zone.index],d=trackDirs[zone.index],j={pos:new THREE.Vector3(p.x,p.y+0.05,p.z),trackIndex:zone.index,vx:d.x*32,vz:d.z*32,onRoad:true,jumpCooldown:0,airborne:false,airtime:0,airVelY:0,checkpoints:new Array(8).fill(false),lastProgress:0,lap:0,finished:false,gradient:0};updateTrackInfo(j,1/60);const jumpTriggered=j.airborne,jumpVelocity=j.airVelY;let maxJumpGap=0;for(let i=0;i<120&&j.airborne;i++){j.pos.x+=j.vx/60;j.pos.z+=j.vz/60;updateTrackInfo(j,1/60);maxJumpGap=Math.max(maxJumpGap,j.pos.y-j.groundY)}return{driftSlip,driftAssist,driftYawDeg,airLatRetention,jumpTriggered,jumpVelocity:Number(jumpVelocity.toFixed(2)),jumpLanded:jumpTriggered&&!j.airborne,maxJumpGap:Number(maxJumpGap.toFixed(2))}})())",
                 "returnByValue": True,
             },
         )
@@ -233,6 +237,8 @@ def main() -> None:
             raise RuntimeError(f"Drift assist is too weak: {mechanics_payload}")
         if mechanics_payload.get("driftYawDeg", 999) > 105:
             raise RuntimeError(f"Drift assist spins too aggressively: {mechanics_payload}")
+        if mechanics_payload.get("airLatRetention", 0) < 0.97:
+            raise RuntimeError(f"Airborne momentum is being damped too aggressively: {mechanics_payload}")
         if not mechanics_payload.get("jumpTriggered") or mechanics_payload.get("jumpVelocity", 0) < 4:
             raise RuntimeError(f"Jump physics did not trigger: {mechanics_payload}")
         if not mechanics_payload.get("jumpLanded") or mechanics_payload.get("maxJumpGap", 0) < 0.5:
@@ -242,7 +248,7 @@ def main() -> None:
             all_tracks = command(
                 "Runtime.evaluate",
                 {
-                    "expression": "JSON.stringify(TRACKS.map(cfg=>{buildTrack(cfg);return{id:cfg.id,jumps:jumpZones.length,vegetation:vegetationInstanceCount,landmarks:raceLandmarkCount,action:actionSetpieceCount}}))",
+                    "expression": "JSON.stringify(TRACKS.map(cfg=>{buildTrack(cfg);return{id:cfg.id,jumps:jumpZones.length,minSlope:Number(Math.min(...jumpZones.map(z=>z.launchSlope||0)).toFixed(3)),vegetation:vegetationInstanceCount,landmarks:raceLandmarkCount,action:actionSetpieceCount,arcade:arcadeSectionCount}}))",
                     "returnByValue": True,
                 },
             )
@@ -254,6 +260,8 @@ def main() -> None:
                 or track.get("vegetation", 0) < 100
                 or track.get("landmarks", 0) < 6
                 or track.get("action", 0) < 4
+                or track.get("arcade", 0) < 2
+                or track.get("minSlope", 0) < 0.075
                 for track in all_tracks_payload
             ):
                 raise RuntimeError(f"A track failed the environment checks: {all_tracks_payload}")
