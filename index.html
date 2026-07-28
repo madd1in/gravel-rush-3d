@@ -346,6 +346,9 @@ let cars=[], player=null, currentTrackCfg=null, theme=null;
 let trackPoints=[], trackDirs=[], trackRights=[], trackYaws=[], cumDist=[], totalLength=1;
 let trackBounds={minX:0,maxX:0,minZ:0,maxZ:0};
 let trackSpatialGrid=new Map(),trackClearanceStats={minCenterline:999,roadConflicts:0},terrainCarveCount=0,sceneryRejectCount=0;
+let mountainInstanceCount=0,mountainClearanceMin=999;
+let terrainCorridorStats={intrusions:0,maxRise:0,repairs:0};
+let trackBuildMs=0;
 let powerups=[], oilSlicks=[], paceNotes=[], clouds=[], birds=[], jumpZones=[], raceLandmarkCount=0, actionSetpieceCount=0, arcadeSectionCount=0, vegetationInstanceCount=0;
 let countdownStart=0, countdownNum=4, countdownActive=false;
 let speechEnabled=true, speechPriority=0, deVoice=null;
@@ -977,6 +980,8 @@ function clearWorld(){
   scene.add(worldGroup);
   powerups=[];oilSlicks=[];clouds=[];birds=[];jumpZones=[];raceLandmarkCount=0;actionSetpieceCount=0;arcadeSectionCount=0;vegetationInstanceCount=0;
   trackSpatialGrid=new Map();trackClearanceStats={minCenterline:999,roadConflicts:0};terrainCarveCount=0;sceneryRejectCount=0;
+  mountainInstanceCount=0;mountainClearanceMin=999;
+  terrainCorridorStats={intrusions:0,maxRise:0,repairs:0};
   resetSkidMesh();
 }
 function applyTheme(){
@@ -1036,6 +1041,43 @@ function buildTerrainRibbon(material){
   geo.setIndex(indices);geo.computeVertexNormals();
   const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;mesh.userData.safeTerrain=true;
   return mesh;
+}
+function scanTerrainCorridor(terrainMesh,repair=false){
+  terrainMesh.updateMatrixWorld(true);
+  const raycaster=new THREE.Raycaster(),down=new THREE.Vector3(0,-1,0);
+  const highest=Math.max(...trackPoints.map(p=>p.y))+120;
+  const positions=terrainMesh.geometry.getAttribute('position');
+  let intrusions=0,maxRise=0,repairs=0,samples=[];
+  for(let i=0;i<trackPoints.length;i+=4){
+    const p=trackPoints[i],r=trackRights[i];
+    for(const lateral of[-ROAD_HALF+1,0,ROAD_HALF-1]){
+      raycaster.set(new THREE.Vector3(p.x+r.x*lateral,highest,p.z+r.z*lateral),down);
+      const hit=raycaster.intersectObject(terrainMesh,false)[0];
+      if(hit&&hit.point.y>p.y+0.03){
+        const rise=hit.point.y-p.y;intrusions++;maxRise=Math.max(maxRise,rise);
+        if(samples.length<6)samples.push({index:i,lateral,rise:Number(rise.toFixed(2)),roadY:Number(p.y.toFixed(2)),terrainY:Number(hit.point.y.toFixed(2))});
+        if(repair&&hit.face){
+          const targetY=p.y-0.45;
+          for(const vertex of[hit.face.a,hit.face.b,hit.face.c])positions.setY(vertex,Math.min(positions.getY(vertex),targetY));
+          repairs++;
+        }
+      }
+    }
+  }
+  if(repair&&repairs){
+    positions.needsUpdate=true;terrainMesh.geometry.computeVertexNormals();terrainMesh.geometry.computeBoundingSphere();
+  }
+  return{intrusions,maxRise:Number(maxRise.toFixed(2)),repairs,samples};
+}
+function enforceTerrainCorridor(terrainMesh){
+  let repairs=0;
+  for(let pass=0;pass<4;pass++){
+    const result=scanTerrainCorridor(terrainMesh,true);repairs+=result.repairs;
+    if(result.intrusions===0){result.repairs=repairs;return result;}
+  }
+  const finalAudit=scanTerrainCorridor(terrainMesh,false);
+  finalAudit.repairs=repairs;
+  return finalAudit;
 }
 function buildEmbankment(innerHalf,outerHalf,material,outerBase,heightVar){
   const n=trackPoints.length,pos=[],uvs=[],indices=[];
@@ -1142,14 +1184,16 @@ function buildRoadMeshes(){
   landscapeBase.rotation.x=-Math.PI/2;landscapeBase.position.set((trackBounds.minX+trackBounds.maxX)/2,minY,(trackBounds.minZ+trackBounds.maxZ)/2);
   landscapeBase.receiveShadow=true;landscapeBase.userData.landscapeBase=true;worldGroup.add(landscapeBase);
 
+  const safeTerrain=buildTerrainRibbon(terrainMaterial);
   worldGroup.add(
-    buildTerrainRibbon(terrainMaterial),
+    safeTerrain,
     buildRibbon(SHOULDER_HALF,-0.02,shoulderMaterial,18),
     buildRibbon(ROAD_HALF,0.05,roadMaterial,18),
     buildRibbon(ROAD_HALF,0.075,markingMat,18),
     buildEmbankment(SLOPE_IN,SLOPE_OUT,bermMaterial,-3.2,0.7),
     buildEdgeStripe(SLOPE_IN,SLOPE_IN+1.2,stripeMat)
   );
+  terrainCorridorStats=enforceTerrainCorridor(safeTerrain);
   buildRoadEdgeReflectors();
 }
 function buildStartLine(){
@@ -1291,7 +1335,7 @@ function scatterSimple(rng,geometry,material,count,minLat,maxLat,minS,maxS,yCent
   return idx;
 }
 function buildMountains(rng){
-  const count=isTouch?12:24;
+  const count=isTouch?12:24,corridorGuard=SHOULDER_HALF+28;
   const cx=(trackBounds.minX+trackBounds.maxX)/2,cz=(trackBounds.minZ+trackBounds.maxZ)/2;
   const extent=Math.max(trackBounds.maxX-trackBounds.minX,trackBounds.maxZ-trackBounds.minZ)/2;
   let geo,mat;
@@ -1305,17 +1349,27 @@ function buildMountains(rng){
   }
   const mesh=new THREE.InstancedMesh(geo,mat,count);
   const dummy=new THREE.Object3D();
-  for(let i=0;i<count;i++){
-    const ang=rng()*TAU,radius=extent+180+rng()*380;
+  let placed=0,attempts=0,minEdgeClearance=Infinity;
+  while(placed<count&&attempts<count*40){
+    attempts++;
+    const ang=rng()*TAU,radius=extent+210+rng()*440;
     const w=70+rng()*150,h=theme.id==='neon'?40+rng()*120:60+rng()*170;
-    dummy.position.set(cx+Math.cos(ang)*radius,h*0.5-18,cz+Math.sin(ang)*radius);
+    const x=cx+Math.cos(ang)*radius,z=cz+Math.sin(ang)*radius;
+    const footprint=theme.id==='neon'?w*0.65:w;
+    const edgeClearance=minimumDistanceToTrack(x,z)-footprint;
+    if(edgeClearance<corridorGuard)continue;
+    dummy.position.set(x,h*0.5-18,z);
     dummy.scale.set(w,h,theme.id==='neon'?w*0.6:w);
     dummy.rotation.set(0,rng()*TAU,0);
     dummy.updateMatrix();
-    mesh.setMatrixAt(i,dummy.matrix);
+    mesh.setMatrixAt(placed++,dummy.matrix);
+    minEdgeClearance=Math.min(minEdgeClearance,edgeClearance);
   }
+  mesh.count=placed;mesh.userData.backgroundHills=true;
   mesh.instanceMatrix.needsUpdate=true;
   worldGroup.add(mesh);
+  mountainInstanceCount=placed;
+  mountainClearanceMin=Number((Number.isFinite(minEdgeClearance)?minEdgeClearance:0).toFixed(2));
 }
 function buildBirds(){
   birds=[];
@@ -1561,8 +1615,16 @@ function nearbyTrackIndices(x,z,radius){
   }
   return result;
 }
+function minimumDistanceToTrack(x,z){
+  let minimum=Infinity;
+  for(let i=0;i<trackPoints.length;i+=2){
+    const p=trackPoints[i];
+    minimum=Math.min(minimum,Math.hypot(x-p.x,z-p.z));
+  }
+  return minimum;
+}
 function safeTerrainHeight(ownerIndex,x,z,baseY){
-  const radius=SHOULDER_HALF+18,localWindow=Math.max(20,Math.floor(trackPoints.length*0.024));
+  const radius=TERRAIN_HALF,localWindow=Math.max(20,Math.floor(trackPoints.length*0.024));
   let y=baseY,carved=false;
   for(const index of nearbyTrackIndices(x,z,radius)){
     if(trackIndexGap(ownerIndex,index)<=localWindow)continue;
@@ -1646,6 +1708,7 @@ function applyJumpProfiles(cfg){
   }
 }
 function buildTrack(cfg){
+  const buildStarted=performance.now();
   currentTrackCfg=cfg;theme=THEMES[cfg.theme];
   clearWorld();applyTheme();
   skidMat.color.set(theme.id==='mud'?0x241609:(theme.id==='snow'||theme.id==='ice'?0x8fa9bb:0x0a0a0a));
@@ -1713,6 +1776,7 @@ function buildTrack(cfg){
   buildPowerups(rng);
   generatePaceNotes();
   computeMinimapTransform();
+  trackBuildMs=Number((performance.now()-buildStarted).toFixed(1));
 }
 
 /* ================= Cars ================= */
