@@ -348,7 +348,7 @@ let trackBounds={minX:0,maxX:0,minZ:0,maxZ:0};
 let trackSpatialGrid=new Map(),trackClearanceStats={minCenterline:999,roadConflicts:0},terrainCarveCount=0,sceneryRejectCount=0;
 let mountainInstanceCount=0,mountainClearanceMin=999;
 let terrainCorridorStats={intrusions:0,maxRise:0,repairs:0};
-let trackBuildMs=0;
+let trackBuildMs=0,landscapeHalfActive=LANDSCAPE_HALF,cameraGroundGap=999;
 let powerups=[], oilSlicks=[], paceNotes=[], clouds=[], birds=[], jumpZones=[], raceLandmarkCount=0, actionSetpieceCount=0, arcadeSectionCount=0, vegetationInstanceCount=0;
 let countdownStart=0, countdownNum=4, countdownActive=false;
 let speechEnabled=true, speechPriority=0, deVoice=null;
@@ -799,12 +799,14 @@ const racewayLandmarksAtlas=new Image();racewayLandmarksAtlas.src='assets/tiles/
 const biomeFoliageAtlas=new Image();biomeFoliageAtlas.src='assets/tiles/biome-foliage-atlas-v1.png';
 const performanceDetailAtlas=new Image();performanceDetailAtlas.src='assets/vehicles/performance-detail-atlas-v2.png';
 const dreamcastArcadeAtlas=new Image();dreamcastArcadeAtlas.src='assets/tiles/dreamcast-arcade-atlas-v1.png';
+const snowPerformanceAtlas=new Image();snowPerformanceAtlas.src='assets/tiles/snow-performance-atlas-v1.jpg';
 const vehicleDetailTextures={};
 const vehicleOpticsTextures={};
 const racewayLandmarkTextures={};
 const biomeFoliageTextures={};
 const performanceDetailTextures={};
 const dreamcastArcadeTextures={};
+const snowPerformanceTextures={};
 function makeTileFromAtlas(atlas,col,row){
   const c=document.createElement('canvas');c.width=c.height=512;
   const g=c.getContext('2d');g.fillStyle='#24262b';g.fillRect(0,0,c.width,c.height);
@@ -863,6 +865,11 @@ function makeDreamcastArcadeTexture(col,row){
   const key=`${col},${row}`;
   if(!dreamcastArcadeTextures[key])dreamcastArcadeTextures[key]=makeTileFromAtlas(dreamcastArcadeAtlas,col,row);
   return dreamcastArcadeTextures[key];
+}
+function makeSnowPerformanceTexture(col,row){
+  const key=`${col},${row}`;
+  if(!snowPerformanceTextures[key])snowPerformanceTextures[key]=makeTileFromAtlas(snowPerformanceAtlas,col,row);
+  return snowPerformanceTextures[key];
 }
 function makeCityPropTexture(col,row){
   const c=document.createElement('canvas');c.width=c.height=256;
@@ -982,6 +989,7 @@ function clearWorld(){
   trackSpatialGrid=new Map();trackClearanceStats={minCenterline:999,roadConflicts:0};terrainCarveCount=0;sceneryRejectCount=0;
   mountainInstanceCount=0;mountainClearanceMin=999;
   terrainCorridorStats={intrusions:0,maxRise:0,repairs:0};
+  cameraGroundGap=999;
   resetSkidMesh();
 }
 function applyTheme(){
@@ -1013,7 +1021,10 @@ function buildRibbon(halfWidth,yOffset,material,uvScale){
   return mesh;
 }
 function buildTerrainRibbon(material){
-  const n=trackPoints.length,offsets=[SLOPE_OUT,64,LANDSCAPE_HALF],rows=offsets.length;
+  const offsets=theme.id==='snow'
+    ?[SLOPE_OUT,64,122,landscapeHalfActive]
+    :(theme.id==='ice'?[SLOPE_OUT,60,102,landscapeHalfActive]:[SLOPE_OUT,64,landscapeHalfActive]);
+  const n=trackPoints.length,rows=offsets.length;
   const pos=[],uvs=[],indices=[];
   for(const side of[-1,1]){
     const sideBase=pos.length/3;
@@ -1040,6 +1051,30 @@ function buildTerrainRibbon(material){
   geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
   geo.setIndex(indices);geo.computeVertexNormals();
   const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;mesh.userData.safeTerrain=true;
+  return mesh;
+}
+function buildRoadUnderside(material){
+  const n=trackPoints.length,pos=[],uvs=[],indices=[];
+  const depth=(theme.id==='snow'||theme.id==='ice')?1.45:0.8;
+  for(let i=0;i<n;i++){
+    const p=trackPoints[i],r=trackRights[i],v=cumDist[i]/18;
+    pos.push(
+      p.x-r.x*ROAD_HALF,p.y+0.015,p.z-r.z*ROAD_HALF,
+      p.x-r.x*ROAD_HALF,p.y-depth,p.z-r.z*ROAD_HALF,
+      p.x+r.x*ROAD_HALF,p.y-depth,p.z+r.z*ROAD_HALF,
+      p.x+r.x*ROAD_HALF,p.y+0.015,p.z+r.z*ROAD_HALF
+    );
+    uvs.push(0,v,0.18,v,0.82,v,1,v);
+  }
+  for(let i=0;i<n;i++){
+    const a=i*4,b=((i+1)%n)*4;
+    indices.push(a,b,a+1,a+1,b,b+1, a+2,b+2,a+3,a+3,b+2,b+3);
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
+  geo.setIndex(indices);geo.computeVertexNormals();
+  const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;mesh.userData.roadUnderside=true;
   return mesh;
 }
 function scanTerrainCorridor(terrainMesh,repair=false){
@@ -1163,9 +1198,11 @@ function buildRoadMeshes(){
   if(id==='snow'){roadMaterial.roughness=0.65;}
   if(id==='desert'){roadMaterial.roughness=0.95;}
 
-  const shTex=id==='neon'?makeAtlasTileTexture(1,0):themeDither(theme.shoulder,0.12);shTex.repeat.set(2,1);
+  const shTex=(id==='snow'||id==='ice')?makeTileFromAtlas(snowPerformanceAtlas,0,1):(id==='neon'?makeAtlasTileTexture(1,0):themeDither(theme.shoulder,0.12));
+  shTex.repeat.set(3,1);
   const shoulderMaterial=new THREE.MeshStandardMaterial({map:shTex,roughness:1,side:THREE.DoubleSide});
-  const terrTex=id==='neon'?makeAtlasTileTexture(0,0):themeDither(theme.ground,0.10);terrTex.repeat.set(6,1);
+  const terrTex=(id==='snow'||id==='ice')?makeTileFromAtlas(snowPerformanceAtlas,0,1):(id==='neon'?makeAtlasTileTexture(0,0):themeDither(theme.ground,0.10));
+  terrTex.repeat.set(id==='snow'?9:6,2);
   const terrainMaterial=new THREE.MeshStandardMaterial({map:terrTex,roughness:1,side:THREE.DoubleSide});
   const bermColor=new THREE.Color(theme.shoulder);bermColor.offsetHSL(0,0,-0.10);
   const bermTex=themeDither(bermColor.getHex(),0.14);bermTex.repeat.set(2,1);
@@ -1176,23 +1213,25 @@ function buildRoadMeshes(){
   const bermHeight=id==='neon'?1.2:(id==='desert'?2.2:(id==='ice'?3.4:3.0));
 
   const minY=Math.min(...trackPoints.map(p=>p.y))-8;
-  const baseW=trackBounds.maxX-trackBounds.minX+LANDSCAPE_HALF*2.6;
-  const baseD=trackBounds.maxZ-trackBounds.minZ+LANDSCAPE_HALF*2.6;
-  const baseTex=terrTex.clone();baseTex.needsUpdate=true;baseTex.repeat.set(Math.max(8,baseW/55),Math.max(8,baseD/55));
+  const baseW=trackBounds.maxX-trackBounds.minX+landscapeHalfActive*2.6;
+  const baseD=trackBounds.maxZ-trackBounds.minZ+landscapeHalfActive*2.6;
+  const baseTex=(id==='snow'||id==='ice')?makeTileFromAtlas(snowPerformanceAtlas,0,1):terrTex.clone();
+  baseTex.needsUpdate=true;baseTex.repeat.set(Math.max(8,baseW/55),Math.max(8,baseD/55));
   const baseMat=new THREE.MeshStandardMaterial({map:baseTex,roughness:1,side:THREE.DoubleSide});
   const landscapeBase=new THREE.Mesh(new THREE.PlaneGeometry(baseW,baseD),baseMat);
   landscapeBase.rotation.x=-Math.PI/2;landscapeBase.position.set((trackBounds.minX+trackBounds.maxX)/2,minY,(trackBounds.minZ+trackBounds.maxZ)/2);
   landscapeBase.receiveShadow=true;landscapeBase.userData.landscapeBase=true;worldGroup.add(landscapeBase);
 
   const safeTerrain=buildTerrainRibbon(terrainMaterial);
-  worldGroup.add(
+  const roadLayers=[
     safeTerrain,
     buildRibbon(SHOULDER_HALF,-0.02,shoulderMaterial,18),
     buildRibbon(ROAD_HALF,0.05,roadMaterial,18),
-    buildRibbon(ROAD_HALF,0.075,markingMat,18),
-    buildEmbankment(SLOPE_IN,SLOPE_OUT,bermMaterial,-3.2,0.7),
-    buildEdgeStripe(SLOPE_IN,SLOPE_IN+1.2,stripeMat)
-  );
+    buildRibbon(ROAD_HALF,0.075,markingMat,18)
+  ];
+  if(id==='snow'||id==='ice')roadLayers.push(buildRoadUnderside(bermMaterial));
+  roadLayers.push(buildEmbankment(SLOPE_IN,SLOPE_OUT,bermMaterial,-3.2,0.7),buildEdgeStripe(SLOPE_IN,SLOPE_IN+1.2,stripeMat));
+  worldGroup.add(...roadLayers);
   terrainCorridorStats=enforceTerrainCorridor(safeTerrain);
   buildRoadEdgeReflectors();
 }
@@ -1401,6 +1440,23 @@ function buildCityProps(rng){
     sprite.scale.set(spec.w,spec.h,1);worldGroup.add(sprite);
   }
 }
+function makeTieredPineGeometry(){
+  const pos=[],uvs=[],segments=5;
+  const tiers=[[-3.0,0.75,2.7],[-1.28,2.15,2.18],[0.38,3.38,1.58]];
+  const vertex=(x,y,z,u,v)=>{pos.push(x,y,z);uvs.push(u,v);};
+  for(const[bottom,top,radius]of tiers){
+    for(let j=0;j<segments;j++){
+      const a=j/segments*TAU,b=(j+1)/segments*TAU;
+      vertex(Math.cos(a)*radius,bottom,Math.sin(a)*radius,j/segments,0);
+      vertex(Math.cos(b)*radius,bottom,Math.sin(b)*radius,(j+1)/segments,0);
+      vertex(0,top,0,(j+0.5)/segments,1);
+    }
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));geo.computeVertexNormals();
+  return geo;
+}
 function buildEnvironment(rng){
   const n=trackPoints.length,dummy=new THREE.Object3D(),obj=theme.objects;
   const cx0=(trackBounds.minX+trackBounds.maxX)/2,cz0=(trackBounds.minZ+trackBounds.maxZ)/2;
@@ -1420,12 +1476,16 @@ function buildEnvironment(rng){
 
   if(obj==='forest'||obj==='snow'){
     const max=isTouch?360:800;let idx=0;
-    const trunk=new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35,0.5,3.5,6),new THREE.MeshStandardMaterial({color:0x5b3a21,roughness:1}),max);
-    const leaf=new THREE.InstancedMesh(new THREE.ConeGeometry(2.4,6,7),
-      new THREE.MeshStandardMaterial({map:foliageTex,color:0xffffff,roughness:0.94,flatShading:true}),max);
+    const winter=obj==='snow';
+    const trunkTex=winter?makeSnowPerformanceTexture(1,0):null;
+    const branchTex=winter?makeSnowPerformanceTexture(0,0):foliageTex;
+    const trunk=new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35,0.5,3.5,6,1,winter),
+      new THREE.MeshStandardMaterial({map:trunkTex,color:winter?0xe5e8e9:0x5b3a21,roughness:1}),max);
+    const leaf=new THREE.InstancedMesh(winter?makeTieredPineGeometry():new THREE.ConeGeometry(2.4,6,7),
+      new THREE.MeshStandardMaterial({map:branchTex,color:0xffffff,roughness:0.94,flatShading:true}),max);
     for(let i=0;i<n&&idx<max;i+=2){
-      if(rng()<0.76){
-        const placements=1+(rng()<0.62?1:0);
+      if(rng()<(winter?0.68:0.76)){
+        const placements=1+(rng()<(winter?0.55:0.62)?1:0);
         for(let j=0;j<placements&&idx<max;j++){
           const side=((i+j)%2===0)?-1:1,lat=SHOULDER_HALF+5+rng()*58;
           const owner=(i+j)%n,p=trackPoints[owner],r=trackRights[owner];
@@ -1440,7 +1500,7 @@ function buildEnvironment(rng){
     }
     trunk.count=idx;leaf.count=idx;
     trunk.instanceMatrix.needsUpdate=true;leaf.instanceMatrix.needsUpdate=true;
-    trunk.castShadow=qualityShadows;leaf.castShadow=qualityShadows;
+    trunk.castShadow=qualityShadows&&!winter;leaf.castShadow=qualityShadows&&!winter;
     worldGroup.add(trunk,leaf);
     vegetationInstanceCount+=idx;
   }
@@ -1615,6 +1675,23 @@ function nearbyTrackIndices(x,z,radius){
   }
   return result;
 }
+function sampleTrackGround(x,z,fallbackIndex=0){
+  if(!trackPoints.length)return-999;
+  let candidates=nearbyTrackIndices(x,z,52);
+  if(!candidates.length){
+    candidates=[];
+    for(let offset=-18;offset<=18;offset++)candidates.push((fallbackIndex+offset+trackPoints.length)%trackPoints.length);
+  }
+  let bestDist=Infinity,bestY=trackPoints[fallbackIndex%trackPoints.length].y;
+  for(const i of candidates){
+    const a=trackPoints[i],b=trackPoints[(i+1)%trackPoints.length];
+    const dx=b.x-a.x,dz=b.z-a.z,lenSq=dx*dx+dz*dz||1;
+    const t=clamp(((x-a.x)*dx+(z-a.z)*dz)/lenSq,0,1);
+    const px=a.x+dx*t,pz=a.z+dz*t,dist=Math.hypot(x-px,z-pz);
+    if(dist<bestDist){bestDist=dist;bestY=lerp(a.y,b.y,t);}
+  }
+  return bestY+(bestDist>SLOPE_IN?groundDrop(bestDist)+0.05:0);
+}
 function minimumDistanceToTrack(x,z){
   let minimum=Infinity;
   for(let i=0;i<trackPoints.length;i+=2){
@@ -1624,7 +1701,8 @@ function minimumDistanceToTrack(x,z){
   return minimum;
 }
 function safeTerrainHeight(ownerIndex,x,z,baseY){
-  const radius=TERRAIN_HALF,localWindow=Math.max(20,Math.floor(trackPoints.length*0.024));
+  const radius=theme.id==='snow'?108:(theme.id==='ice'?94:TERRAIN_HALF);
+  const localWindow=Math.max(20,Math.floor(trackPoints.length*0.024));
   let y=baseY,carved=false;
   for(const index of nearbyTrackIndices(x,z,radius)){
     if(trackIndexGap(ownerIndex,index)<=localWindow)continue;
@@ -1710,6 +1788,7 @@ function applyJumpProfiles(cfg){
 function buildTrack(cfg){
   const buildStarted=performance.now();
   currentTrackCfg=cfg;theme=THEMES[cfg.theme];
+  landscapeHalfActive=theme.id==='snow'?190:(theme.id==='ice'?168:LANDSCAPE_HALF);
   clearWorld();applyTheme();
   skidMat.color.set(theme.id==='mud'?0x241609:(theme.id==='snow'||theme.id==='ice'?0x8fa9bb:0x0a0a0a));
 
@@ -1811,9 +1890,10 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
   const shadow=qualityShadows;
   const mobileOpponent=isTouch&&!isPlayer,highDetail=isPlayer,microDetail=false;
   const modelVariant=(Number(num)||0)%3;
+  const paintTex=isPlayer?makeSnowPerformanceTexture(1,1):makePaintTexture(color);
   const paint=mobileOpponent
-    ?new THREE.MeshStandardMaterial({map:makePaintTexture(color),metalness:0.24,roughness:0.42})
-    :new THREE.MeshPhysicalMaterial({map:makePaintTexture(color),metalness:0.35,roughness:0.32,clearcoat:0.86,clearcoatRoughness:0.15});
+    ?new THREE.MeshStandardMaterial({map:paintTex,metalness:0.24,roughness:0.42})
+    :new THREE.MeshPhysicalMaterial({map:paintTex,color:isPlayer?color:0xffffff,metalness:0.42,roughness:0.27,clearcoat:0.95,clearcoatRoughness:0.1});
   const trim=new THREE.MeshStandardMaterial({map:makeVehicleDetailTexture(0,0),color:0x3d4147,metalness:0.28,roughness:0.58});
   const glassTex=makeVehicleOpticsTexture(0,0);
   const glass=mobileOpponent
@@ -1846,6 +1926,8 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
       const blade=new THREE.Mesh(new THREE.BoxGeometry(0.055,0.12,1.8),arcadeChromeMat);blade.position.set(side*1.045,0.66,-0.22);group.add(blade);
       const lampBrow=new THREE.Mesh(new THREE.BoxGeometry(0.54,0.055,0.13),carbonMat);lampBrow.position.set(side*0.62,0.86,2.13);lampBrow.rotation.z=side*0.06;group.add(lampBrow);
     }
+    const rearGlassPanel=new THREE.Mesh(new THREE.BoxGeometry(1.22,0.035,0.78),glass);
+    rearGlassPanel.position.set(0,1.31,-0.82);rearGlassPanel.rotation.x=-0.52;group.add(rearGlassPanel);
   }
   const frontBumper=new THREE.Mesh(makeTaperedBoxGeometry(2.05,0.36,0.44,1.72,0.04,0.04),trim);frontBumper.position.set(0,0.48,2.12);frontBumper.castShadow=shadow;group.add(frontBumper);
   const rearBumper=new THREE.Mesh(makeTaperedBoxGeometry(2.0,0.34,0.44,1.68,0.04,0.04),trim);rearBumper.position.set(0,0.48,-2.12);rearBumper.castShadow=shadow;group.add(rearBumper);
@@ -1885,6 +1967,8 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
   const antenna=new THREE.Mesh(new THREE.CylinderGeometry(0.02,0.02,0.5,5),trim);antenna.position.set(0.55,1.72,-0.7);if(microDetail)group.add(antenna);
   const grille=new THREE.Mesh(new THREE.BoxGeometry(1.25,0.24,0.05),grilleDetailMat);
   grille.position.set(0,0.63,2.34);if(highDetail)group.add(grille);
+  const rearFascia=new THREE.Mesh(new THREE.BoxGeometry(1.18,0.2,0.05),grilleDetailMat);
+  rearFascia.position.set(0,0.61,-2.34);if(highDetail)group.add(rearFascia);
   const skidPlate=new THREE.Mesh(new THREE.BoxGeometry(1.45,0.08,0.72),titaniumMat);skidPlate.position.set(0,0.24,1.86);skidPlate.rotation.x=-0.12;if(highDetail)group.add(skidPlate);
   const bumperBar=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.045,1.68,8),trim);bumperBar.rotation.z=Math.PI/2;bumperBar.position.set(0,0.49,2.40);if(microDetail)group.add(bumperBar);
   const sunStrip=new THREE.Mesh(new THREE.BoxGeometry(1.48,0.13,0.055),accentMat);sunStrip.position.set(0,1.34,0.82);sunStrip.rotation.x=-0.18;if(highDetail)group.add(sunStrip);
@@ -1928,6 +2012,10 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
       const fin=new THREE.Mesh(new THREE.BoxGeometry(0.045,0.22,0.46),carbonMat);fin.position.set(side*0.53,0.39,-2.18);group.add(fin);
     }
     const rearLightBar=new THREE.Mesh(new THREE.BoxGeometry(0.8,0.055,0.05),tailMat);rearLightBar.position.set(0,0.84,-2.18);group.add(rearLightBar);
+    for(const side of[-1,1]){
+      const aeroTunnel=new THREE.Mesh(new THREE.BoxGeometry(0.42,0.075,0.58),titaniumMat);
+      aeroTunnel.position.set(side*0.54,0.255,-2.02);aeroTunnel.rotation.z=side*0.035;group.add(aeroTunnel);
+    }
   }
   const ex1=new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,0.25,8),titaniumMat);
   ex1.rotation.x=Math.PI/2;ex1.position.set(-0.45,0.41,-2.25);if(highDetail)group.add(ex1);
@@ -1989,7 +2077,7 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
     airVelY:0,airborne:false,airtime:0,jumpCooldown:0,launchPitch:0,landingCompression:0,driftAssist:0,
     baseMaxSpeed:62*theme.speed*(isPlayer?1:rand(0.97,1.03)),
     boostMaxSpeed:92*theme.speed,
-    enginePower:46,brakePower:55,reversePower:14,reverseMax:12,steerRate:3.3,
+    enginePower:46,brakePower:55,reversePower:14,reverseMax:12,steerRate:isPlayer?3.55:3.3,
     boost:100,tempBoostTime:0,shieldTime:0,oilCharges:1,spinTime:0,phase:Math.random()*10,
     onRoad:true,trackIndex:idx,lateral:0,
     lap:0,checkpoints:new Array(8).fill(false),
@@ -2038,7 +2126,8 @@ function updateCarPhysics(car,input,dt){
     input.steer=Math.sin(time*25+car.phase)*1.2;
     input.throttle=0.25;input.brake=0;input.handbrake=false;input.boost=false;
   }
-  const steerLimit=car.isPlayer&&isTouch?5.4:4.2;
+  const steerDelta=Math.abs(input.steer)-Math.abs(car.steerSmooth);
+  const steerLimit=car.isPlayer?(steerDelta>0?(isTouch?6.8:5.8):7.6):4.2;
   car.steerSmooth+=clamp(input.steer-car.steerSmooth,-steerLimit*dt,steerLimit*dt);
   const steerVal=clamp(car.steerSmooth,-1,1);
   car.throttleSmooth=lerp(car.throttleSmooth||0,input.throttle,1-Math.exp(-dt*(input.throttle?7:10)));
@@ -2078,12 +2167,16 @@ function updateCarPhysics(car,input,dt){
   car.driftAssist=lerp(car.driftAssist||0,driftIntent?1:0,1-Math.exp(-dt*(driftIntent?10:3.2)));
   const gripLoss=clamp(latAbs/18,0,0.5);
   const speedRatio=clamp(speedAbs/car.baseMaxSpeed,0,1);
-  let steerPower=car.steerRate*(1.02-speedRatio*0.28);
+  let steerPower=car.steerRate*((car.isPlayer?1.08:1.02)-speedRatio*(car.isPlayer?0.30:0.28));
   if(input.handbrake)steerPower*=1.28;
   if(car.airborne)steerPower*=0.16;
   if(speedAbs<1)steerPower=0;
   car.angle+=steerVal*steerPower*(1-gripLoss)*dt*(fSpeed>=0?1:-1);
   if(input.handbrake&&speedAbs>12)car.angle+=steerVal*0.55*dt;
+  if(car.isPlayer&&!car.airborne&&car.onRoad&&!input.handbrake&&speedAbs>8&&Math.abs(steerVal)<0.28&&trackYaws[car.trackIndex]!==undefined){
+    const recovery=clamp(normAngle(trackYaws[car.trackIndex]-car.angle),-0.42,0.42);
+    car.angle+=recovery*(0.72-Math.abs(steerVal))*dt;
+  }
   if(Math.abs(steerVal)>0.72&&speedAbs>32)fSpeed-=fSpeed*0.11*dt;
 
   if(driftIntent){
@@ -2550,6 +2643,8 @@ function updateCamera(dt){
     const desired=new THREE.Vector3(player.pos.x+fx*0.4,player.pos.y+1.32,player.pos.z+fz*0.4);
     if(shake>0){desired.x+=rand(-shake,shake)*0.5;desired.y+=rand(-shake,shake)*0.3;desired.z+=rand(-shake,shake)*0.5;}
     camera.position.lerp(desired,1-Math.pow(0.0001,dt));
+    const actualGround=sampleTrackGround(camera.position.x,camera.position.z,player.trackIndex);
+    camera.position.y=Math.max(camera.position.y,actualGround+0.8);cameraGroundGap=camera.position.y-actualGround;
     camera.lookAt(new THREE.Vector3(player.pos.x+fx*30,player.pos.y+0.6,player.pos.z+fz*30));
     camera.rotateZ(cameraRoll*1.2);
     camera.fov=lerp(camera.fov,clamp(75+speed*0.35+(player.boosting?12:0)+fovPulse*5,75,100),0.12);
@@ -2557,11 +2652,11 @@ function updateCamera(dt){
   }else if(camMode===2){
     const desired=new THREE.Vector3(player.pos.x-fx*1.15,player.pos.y+0.9,player.pos.z-fz*1.15);
     if(shake>0){desired.x+=rand(-shake,shake);desired.y+=rand(-shake,shake)*0.4;desired.z+=rand(-shake,shake);}
-    const camLat=Math.abs(player.lateral||0);
-    const baseGround=player.roadY!==undefined?player.roadY:player.pos.y;
-    const groundAtCam=baseGround+(camLat>SLOPE_IN?groundDrop(camLat)+0.05:0);
+    const groundAtCam=sampleTrackGround(desired.x,desired.z,player.trackIndex);
     if(desired.y<groundAtCam+0.5)desired.y=groundAtCam+0.5;
     camera.position.lerp(desired,1-Math.pow(0.0002,dt));
+    const actualGround=sampleTrackGround(camera.position.x,camera.position.z,player.trackIndex);
+    camera.position.y=Math.max(camera.position.y,actualGround+0.5);cameraGroundGap=camera.position.y-actualGround;
     camera.lookAt(new THREE.Vector3(player.pos.x+fx*8,player.pos.y+0.7,player.pos.z+fz*8));
     camera.rotateZ(cameraRoll);
     camera.fov=lerp(camera.fov,clamp(80+speed*0.4+(player.boosting?14:0)+fovPulse*6,80,108),0.12);
@@ -2590,11 +2685,11 @@ function updateCamera(dt){
     camSlope=lerp(camSlope,slope,1-Math.exp(-dt*5));
     desired.y+=clamp(camSlope*0.25,-0.9,2.4);
     if(shake>0){desired.x+=Math.sin(time*37)*shake;desired.y+=Math.sin(time*51+1.2)*shake*0.3;desired.z+=Math.sin(time*43+2.4)*shake;}
-    const camLat=Math.abs((player.lateral||0)+cornerOffset);
-    const baseGround=player.roadY!==undefined?player.roadY:player.pos.y;
-    const groundAtCam=baseGround+(camLat>SLOPE_IN?groundDrop(camLat)+0.05:0);
+    const groundAtCam=sampleTrackGround(desired.x,desired.z,player.trackIndex);
     if(desired.y<groundAtCam+1.15)desired.y=groundAtCam+1.15;
     camera.position.lerp(desired,1-Math.exp(-dt*17.5));
+    const actualGround=sampleTrackGround(camera.position.x,camera.position.z,player.trackIndex);
+    camera.position.y=Math.max(camera.position.y,actualGround+1.1);cameraGroundGap=camera.position.y-actualGround;
     camera.lookAt(new THREE.Vector3(
       player.pos.x+fx*(7.2+speed*0.018)+rx*clamp(player.latSpeed*0.022+steer*speed*0.0012,-1.15,1.15),
       player.pos.y+0.84+clamp(camSlope*0.06,-0.42,0.85),
