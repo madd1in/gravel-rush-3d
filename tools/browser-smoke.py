@@ -186,7 +186,7 @@ def main() -> None:
             raise RuntimeError(f"Chase camera is too far from the car: {state_payload['cameraDistance']}")
         if not state_payload.get("landscapeBaseReady") or state_payload.get("landscapeHalf", 0) < 120:
             raise RuntimeError(f"Expanded landscape did not initialize: {state_payload}")
-        if state_payload.get("track") == "snow" and state_payload.get("landscapeHalf", 0) < 185:
+        if state_payload.get("track") == "snow" and state_payload.get("landscapeHalf", 0) < 205:
             raise RuntimeError(f"Snow landscape is still too narrow: {state_payload}")
         if state_payload.get("track") in ("snow", "ice") and not state_payload.get("roadUndersideReady"):
             raise RuntimeError(f"Cold-weather road underside did not initialize: {state_payload}")
@@ -222,6 +222,46 @@ def main() -> None:
         if not state_payload.get("driftAssistReady") or not state_payload.get("speedFxReady") or not state_payload.get("windAudioReady"):
             raise RuntimeError(f"Driving feel systems did not initialize: {state_payload}")
 
+        evolution = command(
+            "Runtime.evaluate",
+            {
+                "expression": "JSON.stringify((()=>{const hills=worldGroup.children.find(x=>x.userData&&x.userData.backgroundHills);return{alpineWeatherReady:alpineWeatherAtlas.complete&&alpineWeatherAtlas.naturalWidth>0,terrainClosure:terrainClosureStats,mountainShape:hills&&hills.userData.mountainShape,weatherEffectsReady:!!weatherSnowPoints&&!!weatherRainLines,weatherDrops:weatherDrops.length,roadWeatherReady:!!activeRoadMaterial,landscapeHalf:landscapeHalfActive}})())",
+                "returnByValue": True,
+            },
+        )
+        evolution_payload = json.loads(evolution.get("result", {}).get("result", {}).get("value", "{}"))
+        print(f"evolution={json.dumps(evolution_payload)}")
+        if not evolution_payload.get("alpineWeatherReady") or not evolution_payload.get("weatherEffectsReady") or not evolution_payload.get("roadWeatherReady"):
+            raise RuntimeError(f"Alpine weather assets or effects did not initialize: {evolution_payload}")
+        if evolution_payload.get("weatherDrops", 0) < (160 if state_payload.get("isTouch") else 400):
+            raise RuntimeError(f"Weather particle pool is incomplete: {evolution_payload}")
+        if state_payload.get("track") in ("snow", "ice"):
+            closure = evolution_payload.get("terrainClosure", {})
+            if not closure.get("closed") or closure.get("maxOuterGap", 999) > 0.2 or evolution_payload.get("mountainShape") != "ridge":
+                raise RuntimeError(f"Cold-weather terrain is not grounded naturally: {evolution_payload}")
+
+        weather_test = command(
+            "Runtime.evaluate",
+            {
+                "expression": "JSON.stringify((()=>{const samples=[];for(const p of[0,0.46,0.92]){weatherState.forcedProgress=p;updateWeather(3);renderer.render(scene,camera);samples.push({p,stage:weatherState.stage,storm:Number(weatherState.storm.toFixed(2)),precip:Number(weatherState.precip.toFixed(2)),night:Number(weatherState.night.toFixed(2)),lightning:Number(weatherState.lightning.toFixed(2)),fogFar:Number(scene.fog.far.toFixed(1)),precipVisible:weatherSnowPoints.visible||weatherRainLines.visible,nightCloud:!!weatherCloudNight&&weatherCloudNight.visible,drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles})}weatherState.forcedProgress=null;updateWeather(3);return samples})())",
+                "returnByValue": True,
+            },
+        )
+        weather_payload = json.loads(weather_test.get("result", {}).get("result", {}).get("value", "[]"))
+        print(f"weatherEvolution={json.dumps(weather_payload)}")
+        if len(weather_payload) != 3:
+            raise RuntimeError(f"Weather timeline did not produce three stages: {weather_payload}")
+        clear, storm, night = weather_payload
+        if clear.get("stage") != 0 or clear.get("storm", 1) > 0.06 or clear.get("night", 1) > 0.06:
+            raise RuntimeError(f"Opening weather is not clear daylight: {weather_payload}")
+        if storm.get("stage") != 1 or storm.get("precip", 0) < 0.8 or not storm.get("precipVisible"):
+            raise RuntimeError(f"Mid-race precipitation did not develop: {weather_payload}")
+        if night.get("stage") != 2 or night.get("storm", 0) < 0.95 or night.get("night", 0) < 0.95 or night.get("lightning", 0) < 0.95 or not night.get("nightCloud"):
+            raise RuntimeError(f"Final-lap night thunderstorm did not develop: {weather_payload}")
+        weather_draw_budget = 300 if state_payload.get("isTouch") else 400
+        if night.get("drawCalls", 9999) > weather_draw_budget or night.get("triangles", 999999) > 70000:
+            raise RuntimeError(f"Night storm exceeded the rendering budget: {weather_payload}")
+
         if state_payload.get("track") in ("snow", "ice"):
             downhill = command(
                 "Runtime.evaluate",
@@ -237,6 +277,13 @@ def main() -> None:
 
         screenshot_path = os.environ.get("GRAVEL_RUSH_SCREENSHOT")
         if screenshot_path:
+            weather_preview = os.environ.get("GRAVEL_RUSH_WEATHER_PREVIEW")
+            if weather_preview:
+                preview_value = max(0.0, min(1.0, float(weather_preview)))
+                command(
+                    "Runtime.evaluate",
+                    {"expression": f"weatherState.forcedProgress={preview_value};updateWeather(3);renderer.render(scene,camera)"},
+                )
             if capture_jump:
                 launched = command(
                     "Runtime.evaluate",
@@ -251,6 +298,8 @@ def main() -> None:
             shot = command("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
             Path(screenshot_path).write_bytes(base64.b64decode(shot["result"]["data"]))
             print(f"screenshot={screenshot_path}")
+            if weather_preview:
+                command("Runtime.evaluate", {"expression": "weatherState.forcedProgress=null;updateWeather(3)"})
 
         mechanics = command(
             "Runtime.evaluate",
@@ -284,6 +333,18 @@ def main() -> None:
         print(f"handling={json.dumps(handling_payload)}")
         if not 25 <= handling_payload.get("turnYawDeg", 0) <= 70 or handling_payload.get("steerResidual", 1) > 0.08:
             raise RuntimeError(f"Progressive steering response is outside its control window: {handling_payload}")
+
+        storm_handling = command(
+            "Runtime.evaluate",
+            {
+                "expression": "JSON.stringify((()=>{const oldState=state;state='menu';weatherState.forcedProgress=0.92;updateWeather(3);weatherState.gust=2.5;const c={isPlayer:false,spinTime:0,phase:0,steerSmooth:0,throttleSmooth:0,angle:0,vx:0,vz:36,fSpeed:36,latSpeed:0,baseMaxSpeed:62,boostMaxSpeed:92,enginePower:46,brakePower:55,reversePower:14,reverseMax:12,steerRate:3.3,boost:100,tempBoostTime:0,shieldTime:0,onRoad:true,slope:0,boostPrevPhys:false,dirt:0,pitchAccel:0,pos:new THREE.Vector3(),airborne:false,driftAssist:0};updateCarPhysics(c,{throttle:0,brake:0,steer:0,handbrake:false,boost:false,oil:false},1/60);const result={weatherSlip:Number(c.weatherSlip.toFixed(2)),gustLat:Number(Math.abs(c.latSpeed).toFixed(3))};weatherState.forcedProgress=null;updateWeather(3);state=oldState;return result})())",
+                "returnByValue": True,
+            },
+        )
+        storm_handling_payload = json.loads(storm_handling.get("result", {}).get("result", {}).get("value", "{}"))
+        print(f"stormHandling={json.dumps(storm_handling_payload)}")
+        if storm_handling_payload.get("weatherSlip", 0) < 1 or storm_handling_payload.get("gustLat", 0) <= 0:
+            raise RuntimeError(f"Storm weather is not affecting vehicle handling: {storm_handling_payload}")
 
         if check_all_tracks:
             all_tracks = command(

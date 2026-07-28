@@ -348,7 +348,8 @@ let trackBounds={minX:0,maxX:0,minZ:0,maxZ:0};
 let trackSpatialGrid=new Map(),trackClearanceStats={minCenterline:999,roadConflicts:0},terrainCarveCount=0,sceneryRejectCount=0;
 let mountainInstanceCount=0,mountainClearanceMin=999;
 let terrainCorridorStats={intrusions:0,maxRise:0,repairs:0};
-let trackBuildMs=0,landscapeHalfActive=LANDSCAPE_HALF,cameraGroundGap=999;
+let trackBuildMs=0,landscapeHalfActive=LANDSCAPE_HALF,landscapeFloorY=-20,cameraGroundGap=999;
+let terrainClosureStats={maxOuterGap:999,closed:false};
 let powerups=[], oilSlicks=[], paceNotes=[], clouds=[], birds=[], jumpZones=[], raceLandmarkCount=0, actionSetpieceCount=0, arcadeSectionCount=0, vegetationInstanceCount=0;
 let countdownStart=0, countdownNum=4, countdownActive=false;
 let speechEnabled=true, speechPriority=0, deVoice=null;
@@ -357,7 +358,10 @@ const CAMNAMES=['CHASE','HAUBE','BUMPER'];
 let lastGear=1, lastHudGear=1, topSpeedKmh=0;
 let driftPoints=0, driftActive=false, driftCombo=0, lastDriftEnd=-99, driftTotal=0, nearMissCount=0;
 let bestAirtime=0, jumpCount=0;
+const weatherState={journey:0,storm:0,precip:0,night:0,fog:0,flash:0,lightning:0,gust:0,stage:0,lastThunderCycle:-1,forcedProgress:null};
 const DIRT_COLOR=new THREE.Color(0x5b4a33);
+const WEATHER_SKY=new THREE.Color(),WEATHER_FOG=new THREE.Color();
+const COLD_STORM_COLOR=new THREE.Color(0x71869a),RAIN_STORM_COLOR=new THREE.Color(0x566474),NIGHT_SKY_COLOR=new THREE.Color(0x071126),NIGHT_FOG_COLOR=new THREE.Color(0x17243b);
 
 const DIFFS=[
   {name:'LEICHT',ai:0.88,behind:1.03,ahead:0.93,boostRec:1.2,oil:0.5},
@@ -463,7 +467,7 @@ class AudioManager{
       this.skidFilter.frequency.setTargetAtTime(600+speed*9,this.ctx.currentTime,0.08);
     }
     if(this.windGain){
-      const wind=active?clamp((speed-18)/55,0,1)*0.072:0;
+      const wind=active?(clamp((speed-18)/55,0,1)*0.072+(weatherState.storm||0)*0.038):0;
       this.windGain.gain.setTargetAtTime(wind,this.ctx.currentTime,0.14);
       this.windFilter.frequency.setTargetAtTime(950+speed*24,this.ctx.currentTime,0.16);
     }
@@ -487,6 +491,11 @@ class AudioManager{
   lapJingle(){this.beep(660,0.09,'square',0.035);this.beep(880,0.09,'square',0.035,0.09);this.beep(990,0.09,'square',0.035,0.18);this.beep(1320,0.16,'square',0.04,0.27);}
   recordSting(){this.beep(1320,0.10,'square',0.04,0.42);this.beep(1760,0.20,'square',0.04,0.54);}
   finalLapSting(){this.beep(880,0.12,'square',0.04,0.1);this.beep(880,0.12,'square',0.04,0.26);this.beep(1320,0.24,'square',0.045,0.42);}
+  thunder(){
+    if(!this.ctx||!this.sfxEnabled)return;
+    this.noise(1.15,0.16,180,0.12);this.noise(0.62,0.09,520,0.03);
+    this.beep(54,1.05,'sine',0.055,0.08);
+  }
   startMusic(trackId){
     this.stopMusic();if(!this.musicEnabled)return;
     const id=trackId||(currentTrackCfg&&currentTrackCfg.id)||selectedTrackId;
@@ -588,9 +597,13 @@ function speak(text,priority=1){
 
 /* ================= Three ================= */
 let renderer,scene,camera,hemiLight,dirLight,rimLight,worldGroup,maxAniso=1;
+let activeRoadMaterial=null;
 let targetPixelRatio=1,renderPixelRatio=1,frameTimeAvg=16.7,lastQualityAdjust=0,qualityAdjustments=0;
 let particleGeo,particleMat,particlePoints,particleData=[];
 const MAX_PARTICLES=isTouch?350:800;
+const WEATHER_DROPS=isTouch?170:420;
+let weatherSnowGeo,weatherSnowMat,weatherSnowPoints,weatherRainGeo,weatherRainMat,weatherRainLines,weatherDrops=[];
+let skyDome=null,weatherCloudDay=null,weatherCloudNight=null,weatherSun=null;
 let skidGeo,skidMat,skidMesh=null,skidIndex=0,skidCount=0;
 const MAX_SKIDS=isTouch?400:900;
 const skidDummy=new THREE.Object3D();
@@ -642,6 +655,7 @@ function initThree(){
   blobMat=new THREE.MeshBasicMaterial({map:makeBlobTexture(),transparent:true,depthWrite:false,opacity:0.38});
 
   initParticles();
+  initWeatherEffects();
 
   window.addEventListener('resize',()=>{
     camera.aspect=window.innerWidth/window.innerHeight;
@@ -669,6 +683,17 @@ function initParticles(){
   particlePoints=new THREE.Points(particleGeo,particleMat);
   particlePoints.frustumCulled=false;
   scene.add(particlePoints);
+}
+function initWeatherEffects(){
+  weatherDrops=[];
+  const snowPos=new Float32Array(WEATHER_DROPS*3),rainPos=new Float32Array(WEATHER_DROPS*6);
+  for(let i=0;i<WEATHER_DROPS;i++)weatherDrops.push({x:rand(-52,52),y:rand(0,46),z:rand(-58,58),phase:rand(0,TAU)});
+  weatherSnowGeo=new THREE.BufferGeometry();weatherSnowGeo.setAttribute('position',new THREE.BufferAttribute(snowPos,3));
+  weatherSnowMat=new THREE.PointsMaterial({map:makeParticleTexture(),color:0xf4fbff,size:isTouch?1.0:1.28,transparent:true,opacity:0,alphaTest:0.02,depthWrite:false,sizeAttenuation:true});
+  weatherSnowPoints=new THREE.Points(weatherSnowGeo,weatherSnowMat);weatherSnowPoints.frustumCulled=false;weatherSnowPoints.visible=false;scene.add(weatherSnowPoints);
+  weatherRainGeo=new THREE.BufferGeometry();weatherRainGeo.setAttribute('position',new THREE.BufferAttribute(rainPos,3));
+  weatherRainMat=new THREE.LineBasicMaterial({color:0xb7d9ef,transparent:true,opacity:0,depthWrite:false});
+  weatherRainLines=new THREE.LineSegments(weatherRainGeo,weatherRainMat);weatherRainLines.frustumCulled=false;weatherRainLines.visible=false;scene.add(weatherRainLines);
 }
 function makeParticleTexture(){
   const c=document.createElement('canvas');c.width=c.height=64;
@@ -800,6 +825,7 @@ const biomeFoliageAtlas=new Image();biomeFoliageAtlas.src='assets/tiles/biome-fo
 const performanceDetailAtlas=new Image();performanceDetailAtlas.src='assets/vehicles/performance-detail-atlas-v2.png';
 const dreamcastArcadeAtlas=new Image();dreamcastArcadeAtlas.src='assets/tiles/dreamcast-arcade-atlas-v1.png';
 const snowPerformanceAtlas=new Image();snowPerformanceAtlas.src='assets/tiles/snow-performance-atlas-v1.jpg';
+const alpineWeatherAtlas=new Image();alpineWeatherAtlas.src='assets/tiles/alpine-weather-detail-atlas-v1.jpg';
 const vehicleDetailTextures={};
 const vehicleOpticsTextures={};
 const racewayLandmarkTextures={};
@@ -807,6 +833,7 @@ const biomeFoliageTextures={};
 const performanceDetailTextures={};
 const dreamcastArcadeTextures={};
 const snowPerformanceTextures={};
+const alpineWeatherTextures={};
 function makeTileFromAtlas(atlas,col,row){
   const c=document.createElement('canvas');c.width=c.height=512;
   const g=c.getContext('2d');g.fillStyle='#24262b';g.fillRect(0,0,c.width,c.height);
@@ -871,6 +898,11 @@ function makeSnowPerformanceTexture(col,row){
   if(!snowPerformanceTextures[key])snowPerformanceTextures[key]=makeTileFromAtlas(snowPerformanceAtlas,col,row);
   return snowPerformanceTextures[key];
 }
+function makeAlpineWeatherTexture(col,row){
+  const key=`${col},${row}`;
+  if(!alpineWeatherTextures[key])alpineWeatherTextures[key]=makeTileFromAtlas(alpineWeatherAtlas,col,row);
+  return alpineWeatherTextures[key];
+}
 function makeCityPropTexture(col,row){
   const c=document.createElement('canvas');c.width=c.height=256;
   const g=c.getContext('2d');
@@ -926,6 +958,12 @@ function makeSkyDome(){
   const geo=new THREE.SphereGeometry(1400,16,12);
   const mat=new THREE.MeshBasicMaterial({map:tex,side:THREE.BackSide,fog:false,depthWrite:false});
   return new THREE.Mesh(geo,mat);
+}
+function makeWeatherCloudDome(col,row,radius){
+  const tex=makeAlpineWeatherTexture(col,row);tex.repeat.set(5,2);
+  const geo=new THREE.SphereGeometry(radius,16,12);
+  const mat=new THREE.MeshBasicMaterial({map:tex,color:0xffffff,side:THREE.BackSide,fog:false,depthWrite:false,transparent:true,opacity:0});
+  const mesh=new THREE.Mesh(geo,mat);mesh.visible=false;return mesh;
 }
 function makeSunSprite(){
   const c=document.createElement('canvas');c.width=c.height=48;
@@ -989,7 +1027,10 @@ function clearWorld(){
   trackSpatialGrid=new Map();trackClearanceStats={minCenterline:999,roadConflicts:0};terrainCarveCount=0;sceneryRejectCount=0;
   mountainInstanceCount=0;mountainClearanceMin=999;
   terrainCorridorStats={intrusions:0,maxRise:0,repairs:0};
+  terrainClosureStats={maxOuterGap:999,closed:false};
   cameraGroundGap=999;
+  skyDome=null;weatherCloudDay=null;weatherCloudNight=null;weatherSun=null;
+  if(weatherSnowPoints)weatherSnowPoints.visible=false;if(weatherRainLines)weatherRainLines.visible=false;
   resetSkidMesh();
 }
 function applyTheme(){
@@ -1022,10 +1063,11 @@ function buildRibbon(halfWidth,yOffset,material,uvScale){
 }
 function buildTerrainRibbon(material){
   const offsets=theme.id==='snow'
-    ?[SLOPE_OUT,64,122,landscapeHalfActive]
+    ?[SLOPE_OUT,72,142,landscapeHalfActive]
     :(theme.id==='ice'?[SLOPE_OUT,60,102,landscapeHalfActive]:[SLOPE_OUT,64,landscapeHalfActive]);
-  const n=trackPoints.length,rows=offsets.length;
+  const n=trackPoints.length,rows=offsets.length,cold=theme.id==='snow'||theme.id==='ice';
   const pos=[],uvs=[],indices=[];
+  let maxOuterGap=0;
   for(const side of[-1,1]){
     const sideBase=pos.length/3;
     for(let i=0;i<n;i++){
@@ -1033,8 +1075,15 @@ function buildTerrainRibbon(material){
       for(let row=0;row<rows;row++){
         const lat=offsets[row],x=p.x+r.x*lat*side,z=p.z+r.z*lat*side;
         const ripple=Math.sin(cumDist[i]*0.018+row*1.7+side)*0.28*(row/(rows-1));
-        const baseY=p.y+DROP_DEEP-0.08+ripple;
-        pos.push(x,safeTerrainHeight(i,x,z,baseY),z);
+        let baseY=p.y+DROP_DEEP-0.08+ripple;
+        if(cold){
+          const radial=(lat-SLOPE_OUT)/(landscapeHalfActive-SLOPE_OUT);
+          const blendT=clamp((radial-0.18)/0.82,0,1),blend=blendT*blendT*(3-2*blendT);
+          baseY=lerp(baseY,landscapeFloorY,blend);
+        }
+        const terrainY=safeTerrainHeight(i,x,z,baseY);
+        if(row===rows-1)maxOuterGap=Math.max(maxOuterGap,Math.abs(terrainY-landscapeFloorY));
+        pos.push(x,terrainY,z);
         uvs.push((lat-SLOPE_OUT)/26,cumDist[i]/26);
       }
     }
@@ -1051,6 +1100,7 @@ function buildTerrainRibbon(material){
   geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
   geo.setIndex(indices);geo.computeVertexNormals();
   const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;mesh.userData.safeTerrain=true;
+  terrainClosureStats={maxOuterGap:Number(maxOuterGap.toFixed(2)),closed:!cold||maxOuterGap<0.2};
   return mesh;
 }
 function buildRoadUnderside(material){
@@ -1197,6 +1247,7 @@ function buildRoadMeshes(){
   if(id==='mud'){roadMaterial.roughness=1.0;roadMaterial.metalness=0.02;}
   if(id==='snow'){roadMaterial.roughness=0.65;}
   if(id==='desert'){roadMaterial.roughness=0.95;}
+  roadMaterial.userData.baseRoughness=roadMaterial.roughness;roadMaterial.userData.baseMetalness=roadMaterial.metalness;activeRoadMaterial=roadMaterial;
 
   const shTex=(id==='snow'||id==='ice')?makeTileFromAtlas(snowPerformanceAtlas,0,1):(id==='neon'?makeAtlasTileTexture(1,0):themeDither(theme.shoulder,0.12));
   shTex.repeat.set(3,1);
@@ -1205,7 +1256,7 @@ function buildRoadMeshes(){
   terrTex.repeat.set(id==='snow'?9:6,2);
   const terrainMaterial=new THREE.MeshStandardMaterial({map:terrTex,roughness:1,side:THREE.DoubleSide});
   const bermColor=new THREE.Color(theme.shoulder);bermColor.offsetHSL(0,0,-0.10);
-  const bermTex=themeDither(bermColor.getHex(),0.14);bermTex.repeat.set(2,1);
+  const bermTex=(id==='snow'||id==='ice')?makeTileFromAtlas(alpineWeatherAtlas,0,1):themeDither(bermColor.getHex(),0.14);bermTex.repeat.set(2,1);
   const bermMaterial=new THREE.MeshStandardMaterial({map:bermTex,roughness:1,side:THREE.DoubleSide});
   const stripeMat=new THREE.MeshBasicMaterial({map:makeEdgeStripeTexture(),side:THREE.DoubleSide});
   const markingMat=new THREE.MeshBasicMaterial({map:makeRoadMarkingTexture(),transparent:true,depthWrite:false,side:THREE.DoubleSide});
@@ -1213,8 +1264,10 @@ function buildRoadMeshes(){
   const bermHeight=id==='neon'?1.2:(id==='desert'?2.2:(id==='ice'?3.4:3.0));
 
   const minY=Math.min(...trackPoints.map(p=>p.y))-8;
-  const baseW=trackBounds.maxX-trackBounds.minX+landscapeHalfActive*2.6;
-  const baseD=trackBounds.maxZ-trackBounds.minZ+landscapeHalfActive*2.6;
+  landscapeFloorY=minY;
+  const mountainBackdrop=landscapeHalfActive+650;
+  const baseW=trackBounds.maxX-trackBounds.minX+mountainBackdrop*2;
+  const baseD=trackBounds.maxZ-trackBounds.minZ+mountainBackdrop*2;
   const baseTex=(id==='snow'||id==='ice')?makeTileFromAtlas(snowPerformanceAtlas,0,1):terrTex.clone();
   baseTex.needsUpdate=true;baseTex.repeat.set(Math.max(8,baseW/55),Math.max(8,baseD/55));
   const baseMat=new THREE.MeshStandardMaterial({map:baseTex,roughness:1,side:THREE.DoubleSide});
@@ -1373,14 +1426,42 @@ function scatterSimple(rng,geometry,material,count,minLat,maxLat,minS,maxS,yCent
   worldGroup.add(mesh);
   return idx;
 }
+function makeAlpineRidgeGeometry(){
+  const sections=[
+    [-1,0.08,-0.10],[-0.62,0.42,0.08],[-0.26,0.78,-0.06],
+    [0.13,1,-0.04],[0.55,0.62,0.07],[1,0.07,0.02]
+  ];
+  const rows=[
+    {z:-1,h:0},{z:-0.5,h:0.28},{z:0,h:1},{z:0.43,h:0.46},{z:1,h:0}
+  ];
+  const pos=[],uvs=[],tri=(a,b,c,ua,ub,uc)=>{pos.push(...a,...b,...c);uvs.push(...ua,...ub,...uc);};
+  const point=(s,row)=>{
+    const ridgeH=s[1],shoulderNoise=Math.sin((s[0]+1.3)*9+row.z*5)*0.035*ridgeH;
+    return[s[0],Math.max(0,ridgeH*row.h+shoulderNoise*(row.h<1?1:0)),row.z+(row.h===1?s[2]:s[2]*row.h*0.45)];
+  };
+  for(let i=0;i<sections.length-1;i++){
+    const u0=(sections[i][0]+1)/2,u1=(sections[i+1][0]+1)/2;
+    for(let j=0;j<rows.length-1;j++){
+      const a=point(sections[i],rows[j]),b=point(sections[i+1],rows[j]);
+      const c=point(sections[i],rows[j+1]),d=point(sections[i+1],rows[j+1]);
+      const v0=j/(rows.length-1),v1=(j+1)/(rows.length-1);
+      if((i+j)%2===0){tri(a,b,c,[u0,v0],[u1,v0],[u0,v1]);tri(c,b,d,[u0,v1],[u1,v0],[u1,v1]);}
+      else{tri(a,b,d,[u0,v0],[u1,v0],[u1,v1]);tri(a,d,c,[u0,v0],[u1,v1],[u0,v1]);}
+    }
+  }
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));geo.computeVertexNormals();return geo;
+}
 function buildMountains(rng){
   const count=isTouch?12:24,corridorGuard=SHOULDER_HALF+28;
   const cx=(trackBounds.minX+trackBounds.maxX)/2,cz=(trackBounds.minZ+trackBounds.maxZ)/2;
   const extent=Math.max(trackBounds.maxX-trackBounds.minX,trackBounds.maxZ-trackBounds.minZ)/2;
-  let geo,mat;
+  const cold=theme.id==='snow'||theme.id==='ice';let geo,mat;
   if(theme.id==='neon'){
     geo=new THREE.BoxGeometry(1,1,1);
     mat=new THREE.MeshStandardMaterial({color:0x0a0a1f,emissive:0x222255,emissiveIntensity:0.5,roughness:0.6,metalness:0.2});
+  }else if(cold){
+    const ridgeTex=makeAlpineWeatherTexture(0,1);ridgeTex.repeat.set(2,1);geo=makeAlpineRidgeGeometry();
+    mat=new THREE.MeshStandardMaterial({map:ridgeTex,color:0xffffff,roughness:1,flatShading:true});
   }else{
     geo=new THREE.ConeGeometry(1,1,6);
     const col=theme.id==='snow'||theme.id==='ice'?0xe8f4ff:(theme.id==='desert'?0xc59b6a:(theme.id==='mud'?0x4a3b2a:0x2c4a2f));
@@ -1397,14 +1478,14 @@ function buildMountains(rng){
     const footprint=theme.id==='neon'?w*0.65:w;
     const edgeClearance=minimumDistanceToTrack(x,z)-footprint;
     if(edgeClearance<corridorGuard)continue;
-    dummy.position.set(x,h*0.5-18,z);
-    dummy.scale.set(w,h,theme.id==='neon'?w*0.6:w);
+    dummy.position.set(x,cold?landscapeFloorY:h*0.5-18,z);
+    dummy.scale.set(w,cold?h:h,theme.id==='neon'?w*0.6:(cold?w*(0.48+rng()*0.25):w));
     dummy.rotation.set(0,rng()*TAU,0);
     dummy.updateMatrix();
     mesh.setMatrixAt(placed++,dummy.matrix);
     minEdgeClearance=Math.min(minEdgeClearance,edgeClearance);
   }
-  mesh.count=placed;mesh.userData.backgroundHills=true;
+  mesh.count=placed;mesh.userData.backgroundHills=true;mesh.userData.mountainShape=cold?'ridge':(theme.id==='neon'?'city':'peak');
   mesh.instanceMatrix.needsUpdate=true;
   worldGroup.add(mesh);
   mountainInstanceCount=placed;
@@ -1463,8 +1544,10 @@ function buildEnvironment(rng){
   const foliageCell=theme.id==='desert'?[1,0]:((theme.id==='snow'||theme.id==='ice')?[0,1]:(theme.id==='mud'?[1,1]:[0,0]));
   const foliageTex=makeBiomeFoliageTexture(foliageCell[0],foliageCell[1]);
 
-  const dome=makeSkyDome();dome.position.set(cx0,0,cz0);worldGroup.add(dome);
-  const sun=makeSunSprite();sun.position.set(cx0+520,theme.id==='neon'?180:250,cz0-640);worldGroup.add(sun);
+  skyDome=makeSkyDome();skyDome.position.set(cx0,0,cz0);worldGroup.add(skyDome);
+  weatherCloudDay=makeWeatherCloudDome(0,0,1394);weatherCloudDay.position.set(cx0,0,cz0);worldGroup.add(weatherCloudDay);
+  weatherCloudNight=makeWeatherCloudDome(1,0,1390);weatherCloudNight.position.set(cx0,0,cz0);worldGroup.add(weatherCloudNight);
+  weatherSun=makeSunSprite();weatherSun.position.set(cx0+520,theme.id==='neon'?180:250,cz0-640);worldGroup.add(weatherSun);
 
   for(let i=0;i<(theme.id==='neon'?5:8);i++){
     const cl=makeCloudSprite(),ang=rand(0,TAU),rad=rand(300,700);
@@ -1788,7 +1871,7 @@ function applyJumpProfiles(cfg){
 function buildTrack(cfg){
   const buildStarted=performance.now();
   currentTrackCfg=cfg;theme=THEMES[cfg.theme];
-  landscapeHalfActive=theme.id==='snow'?190:(theme.id==='ice'?168:LANDSCAPE_HALF);
+  landscapeHalfActive=theme.id==='snow'?210:(theme.id==='ice'?185:LANDSCAPE_HALF);
   clearWorld();applyTheme();
   skidMat.color.set(theme.id==='mud'?0x241609:(theme.id==='snow'||theme.id==='ice'?0x8fa9bb:0x0a0a0a));
 
@@ -1900,7 +1983,7 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
     ?new THREE.MeshStandardMaterial({map:glassTex,color:0x41546f,metalness:0.35,roughness:0.2})
     :new THREE.MeshPhysicalMaterial({map:glassTex,color:0x41546f,metalness:0.5,roughness:0.11,clearcoat:0.9,clearcoatRoughness:0.08,transparent:true,opacity:0.86});
   const chrome=new THREE.MeshStandardMaterial({map:makeVehicleDetailTexture(1,0),color:0xd7dbe0,metalness:0.95,roughness:0.2});
-  const carbonMat=new THREE.MeshStandardMaterial({map:makePerformanceDetailTexture(0,0),color:0xffffff,metalness:0.5,roughness:0.3});
+  const carbonMat=new THREE.MeshStandardMaterial({map:isPlayer?makeAlpineWeatherTexture(1,1):makePerformanceDetailTexture(0,0),color:0xffffff,metalness:0.56,roughness:0.26});
   const wheelDetailMat=new THREE.MeshStandardMaterial({map:makePerformanceDetailTexture(1,0),color:0xc7cbd0,metalness:0.82,roughness:0.24});
   const grilleDetailMat=new THREE.MeshStandardMaterial({map:makePerformanceDetailTexture(0,1),color:0xffffff,metalness:0.45,roughness:0.5});
   const titaniumMat=new THREE.MeshStandardMaterial({map:makePerformanceDetailTexture(1,1),color:0xffffff,metalness:0.92,roughness:0.22});
@@ -1914,10 +1997,10 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
   const stripeMat=isPlayer?arcadeChromeMat:new THREE.MeshStandardMaterial({map:makeVehicleDetailTexture(1,1),color:0xffffff,roughness:0.48});
   const accentMat=new THREE.MeshStandardMaterial({color:isPlayer?0xffd21f:0xf3f4f6,metalness:0.2,roughness:0.5});
 
-  const base=new THREE.Mesh(makeTaperedBoxGeometry(2.08,0.58,4.34,1.82,0.16,0.12),paint);base.position.y=0.58;base.castShadow=shadow;group.add(base);
-  const hood=new THREE.Mesh(makeTaperedBoxGeometry(1.78,0.32,1.46,1.57,0.14,0.03),paint);hood.position.set(0,0.89,1.27);hood.castShadow=shadow;group.add(hood);
-  const cabin=new THREE.Mesh(makeTaperedBoxGeometry(1.62,0.64,2.02,1.30,0.32,0.27),glass);cabin.position.set(0,1.14,-0.18);cabin.castShadow=shadow;group.add(cabin);
-  const roof=new THREE.Mesh(makeTaperedBoxGeometry(1.38,0.12,1.62,1.28,0.04,0.04),paint);roof.position.set(0,1.50,-0.18);roof.castShadow=shadow;group.add(roof);
+  const base=new THREE.Mesh(makeTaperedBoxGeometry(2.12,0.55,4.48,1.84,0.2,0.15),paint);base.position.y=0.56;base.castShadow=shadow;group.add(base);
+  const hood=new THREE.Mesh(makeTaperedBoxGeometry(1.82,0.28,1.55,1.56,0.18,0.04),paint);hood.position.set(0,0.86,1.31);hood.castShadow=shadow;group.add(hood);
+  const cabin=new THREE.Mesh(makeTaperedBoxGeometry(1.58,0.60,1.94,1.24,0.36,0.3),glass);cabin.position.set(0,1.11,-0.2);cabin.castShadow=shadow;group.add(cabin);
+  const roof=new THREE.Mesh(makeTaperedBoxGeometry(1.34,0.1,1.52,1.22,0.05,0.05),paint);roof.position.set(0,1.46,-0.2);roof.castShadow=shadow;group.add(roof);
   if(highDetail){
     const nose=new THREE.Mesh(makeTaperedBoxGeometry(1.94,0.24,0.72,1.68,0.04,0.08),paint);nose.position.set(0,0.74,1.98);nose.rotation.x=-0.04;group.add(nose);
     const rearDeck=new THREE.Mesh(makeTaperedBoxGeometry(1.9,0.22,0.82,1.7,0.06,0.04),paint);rearDeck.position.set(0,0.88,-1.77);rearDeck.rotation.x=0.035;group.add(rearDeck);
@@ -1934,10 +2017,10 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
   const skirtL=new THREE.Mesh(new THREE.BoxGeometry(0.16,0.2,3.1),trim);skirtL.position.set(-1.0,0.34,0);group.add(skirtL);
   const skirtR=skirtL.clone();skirtR.position.x=1.0;group.add(skirtR);
 
-  const fenderGeo=new THREE.BoxGeometry(0.28,0.32,1.05),archGeo=new THREE.BoxGeometry(0.3,0.22,1.1);
+  const fenderGeo=new THREE.BoxGeometry(0.28,0.32,1.05),archGeo=new THREE.TorusGeometry(0.48,0.075,5,14,Math.PI);
   for(const[x,z]of[[-1.0,1.35],[1.0,1.35],[-1.0,-1.35],[1.0,-1.35]]){
     const f=new THREE.Mesh(fenderGeo,paint);f.position.set(x,0.82,z);f.castShadow=shadow;if(highDetail)group.add(f);
-    const arch=new THREE.Mesh(archGeo,trim);arch.position.set(x,0.66,z);if(highDetail)group.add(arch);
+    const arch=new THREE.Mesh(archGeo,trim);arch.position.set(x,0.49,z);arch.rotation.y=Math.PI/2;if(highDetail)group.add(arch);
   }
   const wing=new THREE.Mesh(new THREE.BoxGeometry(modelVariant===2?2.18:1.95,0.1,modelVariant===0?0.38:0.55),highDetail?carbonMat:paint);wing.position.set(0,1.18,-2.08);wing.castShadow=shadow;group.add(wing);
   const supL=new THREE.Mesh(new THREE.BoxGeometry(0.1,0.35,0.12),trim);supL.position.set(-0.7,0.96,-2.08);if(highDetail)group.add(supL);
@@ -2015,6 +2098,8 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
     for(const side of[-1,1]){
       const aeroTunnel=new THREE.Mesh(new THREE.BoxGeometry(0.42,0.075,0.58),titaniumMat);
       aeroTunnel.position.set(side*0.54,0.255,-2.02);aeroTunnel.rotation.z=side*0.035;group.add(aeroTunnel);
+      const quarterVent=new THREE.Mesh(new THREE.BoxGeometry(0.34,0.13,0.06),carbonMat);
+      quarterVent.position.set(side*0.72,0.87,-2.16);quarterVent.rotation.z=side*0.05;group.add(quarterVent);
     }
   }
   const ex1=new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,0.25,8),titaniumMat);
@@ -2024,13 +2109,13 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
   function addWheel(x,z){
     const pivot=new THREE.Group();pivot.position.set(x,0.44,z);
     const spin=new THREE.Group();
-    const tire=new THREE.Mesh(new THREE.CylinderGeometry(0.44,0.44,0.42,20),tireMat);
+    const tire=new THREE.Mesh(new THREE.CylinderGeometry(0.46,0.46,0.42,20),tireMat);
     tire.rotation.z=Math.PI/2;tire.castShadow=shadow;
-    const rim=new THREE.Mesh(new THREE.CylinderGeometry(0.24,0.24,0.44,12),highDetail?wheelDetailMat:trim);
+    const rim=new THREE.Mesh(new THREE.CylinderGeometry(0.27,0.27,0.44,12),highDetail?wheelDetailMat:trim);
     rim.rotation.z=Math.PI/2;
     const hub=new THREE.Mesh(new THREE.CylinderGeometry(0.08,0.08,0.46,6),trim);
     hub.rotation.z=Math.PI/2;
-    const rimRing=new THREE.Mesh(new THREE.TorusGeometry(0.26,0.035,7,20),accentMat);
+    const rimRing=new THREE.Mesh(new THREE.TorusGeometry(0.29,0.035,7,20),accentMat);
     rimRing.rotation.y=Math.PI/2;
     const caliper=new THREE.Mesh(new THREE.BoxGeometry(0.15,0.3,0.12),caliperMat);
     caliper.position.set(0,0.12,0.1);
@@ -2049,8 +2134,9 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
     new THREE.MeshBasicMaterial({color:0x60a5fa,transparent:true,opacity:0.4}));
   shieldMesh.rotation.x=Math.PI/2;shieldMesh.position.y=0.8;shieldMesh.visible=false;group.add(shieldMesh);
 
+  let headLight=null;
   if(isPlayer){
-    const headLight=new THREE.SpotLight(0xd8efff,theme.objects==='neon'?2.3:0.38,78,Math.PI/7,0.72,1.35);
+    headLight=new THREE.SpotLight(0xd8efff,theme.objects==='neon'?2.3:0.38,78,Math.PI/7,0.72,1.35);
     headLight.position.set(0,1.0,2.15);headLight.target.position.set(0,0.15,24);headLight.castShadow=false;
     group.add(headLight,headLight.target);
   }
@@ -2068,7 +2154,7 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
 
   return{
     mesh:group,blob,wheels:{fl,fr,rl,rr},flameMesh:[flameL,flameR],shieldMesh,tailMat,reverseMat,
-    paintMat:paint,baseColor:new THREE.Color(color),
+    paintMat:paint,baseColor:new THREE.Color(color),headLight,
     isPlayer,color,num,
     pos:pos.clone(),angle:yaw,vx:0,vz:0,
     fSpeed:0,latSpeed:0,boosting:false,boostPrevPhys:false,boostPrev:false,driftWas:false,
@@ -2167,6 +2253,10 @@ function updateCarPhysics(car,input,dt){
   car.driftAssist=lerp(car.driftAssist||0,driftIntent?1:0,1-Math.exp(-dt*(driftIntent?10:3.2)));
   const gripLoss=clamp(latAbs/18,0,0.5);
   const speedRatio=clamp(speedAbs/car.baseMaxSpeed,0,1);
+  if(!car.airborne&&car.onRoad&&speedAbs>11&&weatherState.storm>0.25){
+    const gustForce=weatherState.gust*(0.42+speedRatio*0.72)*(car.isPlayer?1:0.78);
+    latSpeed+=gustForce*dt;car.weatherSlip=Math.abs(gustForce);
+  }else car.weatherSlip=0;
   let steerPower=car.steerRate*((car.isPlayer?1.08:1.02)-speedRatio*(car.isPlayer?0.30:0.28));
   if(input.handbrake)steerPower*=1.28;
   if(car.airborne)steerPower*=0.16;
@@ -2185,6 +2275,10 @@ function updateCarPhysics(car,input,dt){
   }
   let slideBase=car.airborne?0.9985:(input.handbrake?0.978:(car.onRoad?theme.gripOn:theme.gripOff));
   if(!car.airborne&&!input.handbrake&&car.onRoad&&car.driftAssist>0.05)slideBase=0.935+car.driftAssist*0.025;
+  if(!car.airborne&&!input.handbrake&&car.onRoad&&weatherState.precip>0.04){
+    const stormGrip=(theme.id==='snow'||theme.id==='ice')?0.34:0.3;
+    slideBase=lerp(slideBase,stormGrip,weatherState.precip*0.42);
+  }
   if(car.spinTime>0)slideBase=0.97;
   if(shield&&!car.onRoad)slideBase=Math.min(slideBase,0.2);
   latSpeed*=Math.pow(slideBase,dt*60);
@@ -2397,6 +2491,10 @@ function completeLap(car){
     showLapBanner(lapTime,prevBest!==null?lapTime<prevBest:true,isBest,isRecord);
     audioMgr.lapJingle();
     if(isRecord)audioMgr.recordSting();
+    if(car.lap===1){
+      const weatherCall=(theme.id==='snow'||theme.id==='ice')?'Schneesturm zieht auf!':(theme.id==='desert'?'Sandsturm zieht auf!':'Regenfront zieht auf!');
+      speak(weatherCall,3);
+    }
     if(car.lap===TOTAL_LAPS-1){speak('Letzte Runde!',4);audioMgr.finalLapSting();}
   }
   if(car.lap>=TOTAL_LAPS){
@@ -2417,7 +2515,7 @@ function updateCarVisual(car,dt){
   const bodyRoll=clamp(-car.latSpeed*0.022-steerVis*speed*0.00045,-0.32,0.32);
   car.mesh.rotation.z=lerp(car.mesh.rotation.z||0,bodyRoll,1-Math.exp(-dt*8));
 
-  const wheelSpin=car.fSpeed*dt/0.44;
+  const wheelSpin=car.fSpeed*dt/0.46;
   car.wheels.fl.spin.rotation.x+=wheelSpin;car.wheels.fr.spin.rotation.x+=wheelSpin;
   car.wheels.rl.spin.rotation.x+=wheelSpin;car.wheels.rr.spin.rotation.x+=wheelSpin;
   car.wheels.fl.pivot.rotation.y=steerVis*0.45;
@@ -2434,6 +2532,7 @@ function updateCarVisual(car,dt){
   for(const f of car.flameMesh){f.visible=showFlame;if(showFlame)f.scale.set(1,1,1+Math.random()*0.6);}
   if(car.tailMat)car.tailMat.emissiveIntensity=lerp(car.tailMat.emissiveIntensity,car.input&&car.input.brake>0?4.2:1.3,1-Math.exp(-dt*16));
   if(car.reverseMat)car.reverseMat.emissiveIntensity=lerp(car.reverseMat.emissiveIntensity,car.fSpeed<-1?3.4:0.25,1-Math.exp(-dt*14));
+  if(car.headLight)car.headLight.intensity=lerp(car.headLight.intensity,0.38+weatherState.night*2.45+weatherState.storm*0.28,1-Math.exp(-dt*4));
   if(car.paintMat&&car.baseColor)car.paintMat.color.copy(car.baseColor).lerp(DIRT_COLOR,(car.dirt||0)*0.55);
   if(car.blob){
     car.blob.position.set(car.pos.x,(car.groundY!==undefined?car.groundY:car.pos.y)+0.065,car.pos.z);
@@ -2853,6 +2952,7 @@ function showById(id,show){el(id).classList.toggle('hidden',!show);}
 function goToMenu(){
   state='menu';
   audioMgr.stopMusic();
+  resetWeather();
   showById('menu',true);showById('hud',false);showById('pause',false);
   showById('finish',false);showById('countdown',false);showById('stageSplash',false);showById('touch',false);
   countdownActive=false;
@@ -2879,6 +2979,7 @@ function startRace(trackId){
   bestSectors=new Array(8).fill(null);
   player.lastSectorTime=0;
   player.lapStartProgress=player.progress;
+  resetWeather();
   player.steerSmooth=0;player.pitchSmooth=0;player.pitchAccel=0;player.throttleSmooth=0;
   player.prevGroundY=undefined;player.dirt=0;
   player.wrongWayTimer=0;player.wrongWayActive=false;el('wrongWay').classList.remove('show');
@@ -3033,6 +3134,77 @@ function updateCountdown(now){
   }
 }
 
+/* ================= Dynamic Weather ================= */
+function weatherSmooth(value){const t=clamp(value,0,1);return t*t*(3-2*t);}
+function raceWeatherJourney(){
+  if(weatherState.forcedProgress!==null)return clamp(weatherState.forcedProgress,0,1);
+  if(!player)return 0;
+  const lapProgress=(player.progress-(player.lapStartProgress||0)+1)%1;
+  return clamp((Math.min(player.lap,TOTAL_LAPS-1)+lapProgress)/TOTAL_LAPS,0,1);
+}
+function resetWeather(){
+  weatherState.journey=0;weatherState.storm=0;weatherState.precip=0;weatherState.night=0;weatherState.fog=0;
+  weatherState.flash=0;weatherState.lightning=0;weatherState.gust=0;weatherState.stage=0;weatherState.lastThunderCycle=-1;weatherState.forcedProgress=0;
+  for(const d of weatherDrops){d.x=rand(-52,52);d.y=rand(0,46);d.z=rand(-58,58);d.phase=rand(0,TAU);}
+  if(weatherSnowPoints)weatherSnowPoints.visible=false;if(weatherRainLines)weatherRainLines.visible=false;
+  if(theme&&scene)updateWeather(3);weatherState.forcedProgress=null;
+}
+function updateWeatherParticles(dt,kind,intensity){
+  const usePoints=kind!=='rain';
+  weatherSnowPoints.visible=usePoints&&intensity>0.025;weatherRainLines.visible=!usePoints&&intensity>0.025;
+  if(intensity<=0.025||!player)return;
+  const snowArray=weatherSnowGeo.attributes.position.array,rainArray=weatherRainGeo.attributes.position.array;
+  const fall=kind==='rain'?52:(kind==='dust'?2.8:12.5),wind=weatherState.gust*(kind==='dust'?1.8:0.62);
+  for(let i=0;i<WEATHER_DROPS;i++){
+    const d=weatherDrops[i];d.y-=fall*dt;d.x+=wind*dt;d.z+=Math.sin(time*0.32+d.phase)*dt*(kind==='dust'?4.5:1.1);
+    if(d.y<-7||Math.abs(d.x)>58||Math.abs(d.z)>64){d.x=rand(-52,52);d.y=rand(35,48);d.z=rand(-58,58);}
+    const x=player.pos.x+d.x,y=player.pos.y+d.y,z=player.pos.z+d.z;
+    if(usePoints){const o=i*3;snowArray[o]=x;snowArray[o+1]=y;snowArray[o+2]=z;}
+    else{const o=i*6;rainArray[o]=x;rainArray[o+1]=y;rainArray[o+2]=z;rainArray[o+3]=x-wind*0.045;rainArray[o+4]=y-3.2;rainArray[o+5]=z-0.35;}
+  }
+  if(usePoints){
+    weatherSnowGeo.attributes.position.needsUpdate=true;weatherSnowMat.opacity=intensity*(kind==='dust'?0.48:0.82);
+    weatherSnowMat.size=kind==='dust'?(isTouch?1.35:1.8):(isTouch?1.0:1.28);weatherSnowMat.color.set(kind==='dust'?0xd4a66d:0xf4fbff);
+  }else{weatherRainGeo.attributes.position.needsUpdate=true;weatherRainMat.opacity=intensity*0.64;}
+}
+function updateWeather(dt){
+  if(!theme||!scene)return;
+  const journey=raceWeatherJourney(),cold=theme.id==='snow'||theme.id==='ice',dust=theme.id==='desert';
+  const stormTarget=weatherSmooth((journey-0.1)/0.46),precipTarget=weatherSmooth((journey-0.18)/0.34);
+  const nightTarget=weatherSmooth((journey-0.45)/0.34),fogTarget=weatherSmooth((journey-0.14)/0.42);
+  const ease=1-Math.exp(-dt*2.25);
+  weatherState.journey=journey;weatherState.storm=lerp(weatherState.storm,stormTarget,ease);
+  weatherState.precip=lerp(weatherState.precip,precipTarget,ease);weatherState.night=lerp(weatherState.night,nightTarget,ease);weatherState.fog=lerp(weatherState.fog,fogTarget,ease);
+  weatherState.lightning=weatherSmooth((journey-0.61)/0.18);weatherState.stage=journey<0.22?0:(journey<0.58?1:2);
+  weatherState.gust=(Math.sin(time*0.78)+Math.sin(time*1.93+1.2)*0.38)*weatherState.storm*(cold?2.8:3.4);
+
+  const lightningClock=time+(currentTrackCfg?currentTrackCfg.seed*0.013:0),lightningCycle=Math.floor(lightningClock/8.4),phase=lightningClock%8.4;
+  let flash=phase<0.085?1-phase/0.085:((phase>0.19&&phase<0.245)?(1-(phase-0.19)/0.055)*0.62:0);
+  flash*=weatherState.lightning;weatherState.flash=flash;
+  if(flash>0.82&&lightningCycle!==weatherState.lastThunderCycle&&state==='racing'){
+    weatherState.lastThunderCycle=lightningCycle;audioMgr.thunder();camPunch=Math.max(camPunch,0.34);
+  }
+
+  WEATHER_SKY.set(theme.sky).lerp(cold?COLD_STORM_COLOR:RAIN_STORM_COLOR,weatherState.storm*0.82).lerp(NIGHT_SKY_COLOR,weatherState.night*0.94);
+  WEATHER_FOG.set(theme.fog).lerp(cold?COLD_STORM_COLOR:RAIN_STORM_COLOR,weatherState.fog*0.66).lerp(NIGHT_FOG_COLOR,weatherState.night*0.84);
+  scene.background.copy(WEATHER_SKY);scene.fog.color.copy(WEATHER_FOG);
+  const baseNear=theme.fogNear*(isTouch?0.85:0.9),baseFar=theme.fogFar*(isTouch?0.8:1.45);
+  scene.fog.near=lerp(baseNear,cold?24:36,weatherState.fog*0.9);scene.fog.far=lerp(baseFar,cold?245:310,weatherState.fog*0.9);
+  dirLight.intensity=theme.sunIntensity*lerp(1,0.28,weatherState.storm)*lerp(1,0.52,weatherState.night)+flash*4.4;
+  hemiLight.intensity=theme.hemi*lerp(1,0.48,weatherState.night)+flash*0.7;rimLight.intensity=lerp(theme.id==='neon'?0.92:0.56,1.08,weatherState.night)+flash*1.8;
+  renderer.toneMappingExposure=(theme.id==='neon'?1.08:((cold)?0.86:(theme.id==='desert'?0.94:0.98)))*lerp(1,0.7,weatherState.night)+flash*0.16;
+  if(skyDome){skyDome.material.color.set(0xffffff).lerp(cold?COLD_STORM_COLOR:RAIN_STORM_COLOR,weatherState.storm*0.34).lerp(NIGHT_SKY_COLOR,weatherState.night*0.72);}
+  if(weatherCloudDay){weatherCloudDay.material.opacity=weatherState.storm*(1-weatherState.night)*0.78;weatherCloudDay.visible=weatherCloudDay.material.opacity>0.015;weatherCloudDay.rotation.y+=dt*0.012;}
+  if(weatherCloudNight){weatherCloudNight.material.opacity=weatherState.storm*weatherState.night*0.9;weatherCloudNight.visible=weatherCloudNight.material.opacity>0.015;weatherCloudNight.rotation.y-=dt*0.009;}
+  if(weatherSun){weatherSun.material.opacity=clamp(1-weatherState.storm*0.94-weatherState.night*0.7,0,1);weatherSun.visible=weatherSun.material.opacity>0.02;}
+  if(activeRoadMaterial){
+    const wet=!cold&&!dust?weatherState.precip:0;
+    activeRoadMaterial.roughness=lerp(activeRoadMaterial.userData.baseRoughness,0.28,wet*0.74);
+    activeRoadMaterial.metalness=lerp(activeRoadMaterial.userData.baseMetalness,0.3,wet*0.65);
+  }
+  updateWeatherParticles(dt,cold?'snow':(dust?'dust':'rain'),weatherState.precip);
+}
+
 /* ================= Main Loop ================= */
 let last=performance.now();
 function animate(now){
@@ -3046,6 +3218,7 @@ function animate(now){
   if(state==='racing')raceTime+=dt;
 
   if(state==='countdown'||state==='racing'){
+    updateWeather(dt);
     for(const car of cars){
       let input;
       if(car.finished){
@@ -3078,6 +3251,7 @@ function animate(now){
       player.boostPrev=player.boosting;
     }
   }else if(state==='finished'){
+    updateWeather(dt);
     updateParticles3D(dt);
     updateAmbient(dt);
     updateCamera(dt);
@@ -3122,6 +3296,7 @@ function updateAmbient(dt){
     cl.position.x=u.cx+Math.cos(u.ang)*u.rad;
     cl.position.z=u.cz+Math.sin(u.ang)*u.rad;
     cl.position.y=u.baseY+Math.sin(time*0.3+u.ang*4)*4;
+    cl.material.opacity=(theme.id==='neon'?0.45:0.9)*(1-weatherState.storm*0.78);
   }
   for(const b of birds){
     const u=b.userData;
@@ -3129,6 +3304,7 @@ function updateAmbient(dt){
     u.flap+=dt*12;
     b.position.set(u.cx+Math.cos(u.ang)*u.r,u.h+Math.sin(u.ang*2)*8,u.cz+Math.sin(u.ang)*u.r);
     b.scale.y=3*(0.6+0.4*Math.sin(u.flap));
+    b.visible=weatherState.storm<0.48;
   }
 }
 
