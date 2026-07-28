@@ -186,7 +186,7 @@ def main() -> None:
             raise RuntimeError(f"Chase camera is too far from the car: {state_payload['cameraDistance']}")
         if not state_payload.get("landscapeBaseReady") or state_payload.get("landscapeHalf", 0) < 120:
             raise RuntimeError(f"Expanded landscape did not initialize: {state_payload}")
-        if state_payload.get("track") == "snow" and state_payload.get("landscapeHalf", 0) < 205:
+        if state_payload.get("track") == "snow" and state_payload.get("landscapeHalf", 0) < 400:
             raise RuntimeError(f"Snow landscape is still too narrow: {state_payload}")
         if state_payload.get("track") in ("snow", "ice") and not state_payload.get("roadUndersideReady"):
             raise RuntimeError(f"Cold-weather road underside did not initialize: {state_payload}")
@@ -225,20 +225,29 @@ def main() -> None:
         evolution = command(
             "Runtime.evaluate",
             {
-                "expression": "JSON.stringify((()=>{const hills=worldGroup.children.find(x=>x.userData&&x.userData.backgroundHills);return{alpineWeatherReady:alpineWeatherAtlas.complete&&alpineWeatherAtlas.naturalWidth>0,terrainClosure:terrainClosureStats,mountainShape:hills&&hills.userData.mountainShape,weatherEffectsReady:!!weatherSnowPoints&&!!weatherRainLines,weatherDrops:weatherDrops.length,roadWeatherReady:!!activeRoadMaterial,landscapeHalf:landscapeHalfActive}})())",
+                "expression": "JSON.stringify((()=>{const hills=worldGroup.children.find(x=>x.userData&&x.userData.backgroundHills);return{alpineWeatherReady:alpineWeatherAtlas.complete&&alpineWeatherAtlas.naturalWidth>0,alpineArchitectureReady:alpineArchitectureAtlas.complete&&alpineArchitectureAtlas.naturalWidth>0,terrainClosure:terrainClosureStats,mountainShape:hills&&hills.userData.mountainShape,weatherEffectsReady:!!weatherSnowPoints&&!!weatherRainLines,weatherDrops:weatherDrops.length,roadWeatherReady:!!activeRoadMaterial,landscapeHalf:landscapeHalfActive,tunnelSections:tunnelSectionCount,underpasses:underpassCount,alpineBuildings:alpineBuildingCount,alpineTrees:alpineTreeCount,hotelReady:worldGroup.children.some(x=>x.userData&&x.userData.alpineHotel)}})())",
                 "returnByValue": True,
             },
         )
         evolution_payload = json.loads(evolution.get("result", {}).get("result", {}).get("value", "{}"))
         print(f"evolution={json.dumps(evolution_payload)}")
-        if not evolution_payload.get("alpineWeatherReady") or not evolution_payload.get("weatherEffectsReady") or not evolution_payload.get("roadWeatherReady"):
+        if not evolution_payload.get("alpineWeatherReady") or not evolution_payload.get("alpineArchitectureReady") or not evolution_payload.get("weatherEffectsReady") or not evolution_payload.get("roadWeatherReady"):
             raise RuntimeError(f"Alpine weather assets or effects did not initialize: {evolution_payload}")
         if evolution_payload.get("weatherDrops", 0) < (160 if state_payload.get("isTouch") else 400):
             raise RuntimeError(f"Weather particle pool is incomplete: {evolution_payload}")
         if state_payload.get("track") in ("snow", "ice"):
             closure = evolution_payload.get("terrainClosure", {})
-            if not closure.get("closed") or closure.get("maxOuterGap", 999) > 0.2 or evolution_payload.get("mountainShape") != "ridge":
+            if not closure.get("closed") or closure.get("maxCrossGrade", 999) > 0.34 or evolution_payload.get("mountainShape") != "ridge":
                 raise RuntimeError(f"Cold-weather terrain is not grounded naturally: {evolution_payload}")
+            min_tunnel = 5 if state_payload.get("isTouch") else 8
+            min_trees = 300 if state_payload.get("isTouch") else 520
+            min_buildings = 3 if state_payload.get("isTouch") else 5
+            if evolution_payload.get("tunnelSections", 0) < min_tunnel or evolution_payload.get("underpasses", 0) < 1:
+                raise RuntimeError(f"Alpine tunnel or underpass set pieces are missing: {evolution_payload}")
+            if evolution_payload.get("alpineBuildings", 0) < min_buildings or not evolution_payload.get("hotelReady"):
+                raise RuntimeError(f"Alpine hotel or chalet cluster is incomplete: {evolution_payload}")
+            if evolution_payload.get("alpineTrees", 0) < min_trees:
+                raise RuntimeError(f"Alpine vegetation is still too sparse: {evolution_payload}")
 
         weather_test = command(
             "Runtime.evaluate",
@@ -277,6 +286,16 @@ def main() -> None:
 
         screenshot_path = os.environ.get("GRAVEL_RUSH_SCREENSHOT")
         if screenshot_path:
+            alpine_preview = os.environ.get("GRAVEL_RUSH_ALPINE_PREVIEW")
+            if alpine_preview:
+                preview_fraction = {"tunnel": 0.29, "hotel": 0.45, "bridge": 0.57}.get(alpine_preview, 0.29)
+                preview_offset = {"tunnel": -13, "hotel": -8, "bridge": -11}.get(alpine_preview, -13)
+                command(
+                    "Runtime.evaluate",
+                    {
+                        "expression": f"(()=>{{const n=trackPoints.length,idx=(pickStructureIndex({preview_fraction})+({preview_offset})+n)%n,p=trackPoints[idx];player.pos.copy(p);player.pos.y+=0.05;player.angle=trackYaws[idx];player.vx=player.vz=0;player.fSpeed=0;player.trackIndex=idx;updateCarVisual(player,0.016);for(let i=0;i<18;i++)updateCamera(0.12);renderer.render(scene,camera)}})()"
+                    },
+                )
             weather_preview = os.environ.get("GRAVEL_RUSH_WEATHER_PREVIEW")
             if weather_preview:
                 preview_value = max(0.0, min(1.0, float(weather_preview)))

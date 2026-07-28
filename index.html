@@ -346,11 +346,13 @@ let cars=[], player=null, currentTrackCfg=null, theme=null;
 let trackPoints=[], trackDirs=[], trackRights=[], trackYaws=[], cumDist=[], totalLength=1;
 let trackBounds={minX:0,maxX:0,minZ:0,maxZ:0};
 let trackSpatialGrid=new Map(),trackClearanceStats={minCenterline:999,roadConflicts:0},terrainCarveCount=0,sceneryRejectCount=0;
+let sceneryExclusionZones=[];
 let mountainInstanceCount=0,mountainClearanceMin=999;
 let terrainCorridorStats={intrusions:0,maxRise:0,repairs:0};
 let trackBuildMs=0,landscapeHalfActive=LANDSCAPE_HALF,landscapeFloorY=-20,cameraGroundGap=999;
-let terrainClosureStats={maxOuterGap:999,closed:false};
+let terrainClosureStats={maxOuterGap:999,maxCrossGrade:999,closed:false};
 let powerups=[], oilSlicks=[], paceNotes=[], clouds=[], birds=[], jumpZones=[], raceLandmarkCount=0, actionSetpieceCount=0, arcadeSectionCount=0, vegetationInstanceCount=0;
+let tunnelSectionCount=0,underpassCount=0,alpineBuildingCount=0,alpineTreeCount=0,alpineWindowMaterials=[];
 let countdownStart=0, countdownNum=4, countdownActive=false;
 let speechEnabled=true, speechPriority=0, deVoice=null;
 let cameraRoll=0, camSlope=0, camPunch=0, camYaw=0, camDip=0, distPulse=0, fovPulse=0, menuCamT=0, camMode=0;
@@ -420,6 +422,11 @@ function groundDrop(lateral){
   if(distance>=SLOPE_OUT)return DROP_DEEP;
   const t=(distance-SLOPE_IN)/(SLOPE_OUT-SLOPE_IN);
   return DROP_DEEP*(t*t*(3-2*t));
+}
+function landscapeGroundAt(ownerIndex,lateral,x,z){
+  const p=trackPoints[ownerIndex],cold=theme&&(theme.id==='snow'||theme.id==='ice');
+  const base=p.y+(cold&&Math.abs(lateral)>=SLOPE_OUT?DROP_DEEP-0.08:groundDrop(lateral));
+  return cold?safeTerrainHeight(ownerIndex,x,z,base):base;
 }
 function normAngle(a){while(a>Math.PI)a-=TAU;while(a<-Math.PI)a+=TAU;return a;}
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
@@ -826,6 +833,7 @@ const performanceDetailAtlas=new Image();performanceDetailAtlas.src='assets/vehi
 const dreamcastArcadeAtlas=new Image();dreamcastArcadeAtlas.src='assets/tiles/dreamcast-arcade-atlas-v1.png';
 const snowPerformanceAtlas=new Image();snowPerformanceAtlas.src='assets/tiles/snow-performance-atlas-v1.jpg';
 const alpineWeatherAtlas=new Image();alpineWeatherAtlas.src='assets/tiles/alpine-weather-detail-atlas-v1.jpg';
+const alpineArchitectureAtlas=new Image();alpineArchitectureAtlas.src='assets/tiles/alpine-architecture-detail-atlas-v1.jpg';
 const vehicleDetailTextures={};
 const vehicleOpticsTextures={};
 const racewayLandmarkTextures={};
@@ -834,6 +842,7 @@ const performanceDetailTextures={};
 const dreamcastArcadeTextures={};
 const snowPerformanceTextures={};
 const alpineWeatherTextures={};
+const alpineArchitectureTextures={};
 function makeTileFromAtlas(atlas,col,row){
   const c=document.createElement('canvas');c.width=c.height=512;
   const g=c.getContext('2d');g.fillStyle='#24262b';g.fillRect(0,0,c.width,c.height);
@@ -902,6 +911,11 @@ function makeAlpineWeatherTexture(col,row){
   const key=`${col},${row}`;
   if(!alpineWeatherTextures[key])alpineWeatherTextures[key]=makeTileFromAtlas(alpineWeatherAtlas,col,row);
   return alpineWeatherTextures[key];
+}
+function makeAlpineArchitectureTexture(col,row){
+  const key=`${col},${row}`;
+  if(!alpineArchitectureTextures[key])alpineArchitectureTextures[key]=makeTileFromAtlas(alpineArchitectureAtlas,col,row);
+  return alpineArchitectureTextures[key];
 }
 function makeCityPropTexture(col,row){
   const c=document.createElement('canvas');c.width=c.height=256;
@@ -1024,10 +1038,12 @@ function clearWorld(){
   worldGroup=new THREE.Group();
   scene.add(worldGroup);
   powerups=[];oilSlicks=[];clouds=[];birds=[];jumpZones=[];raceLandmarkCount=0;actionSetpieceCount=0;arcadeSectionCount=0;vegetationInstanceCount=0;
+  tunnelSectionCount=0;underpassCount=0;alpineBuildingCount=0;alpineTreeCount=0;alpineWindowMaterials=[];
   trackSpatialGrid=new Map();trackClearanceStats={minCenterline:999,roadConflicts:0};terrainCarveCount=0;sceneryRejectCount=0;
+  sceneryExclusionZones=[];
   mountainInstanceCount=0;mountainClearanceMin=999;
   terrainCorridorStats={intrusions:0,maxRise:0,repairs:0};
-  terrainClosureStats={maxOuterGap:999,closed:false};
+  terrainClosureStats={maxOuterGap:999,maxCrossGrade:999,closed:false};
   cameraGroundGap=999;
   skyDome=null;weatherCloudDay=null;weatherCloudNight=null;weatherSun=null;
   if(weatherSnowPoints)weatherSnowPoints.visible=false;if(weatherRainLines)weatherRainLines.visible=false;
@@ -1063,25 +1079,23 @@ function buildRibbon(halfWidth,yOffset,material,uvScale){
 }
 function buildTerrainRibbon(material){
   const offsets=theme.id==='snow'
-    ?[SLOPE_OUT,72,142,landscapeHalfActive]
-    :(theme.id==='ice'?[SLOPE_OUT,60,102,landscapeHalfActive]:[SLOPE_OUT,64,landscapeHalfActive]);
+    ?[SLOPE_OUT,105,205,310,landscapeHalfActive]
+    :(theme.id==='ice'?[SLOPE_OUT,88,174,265,landscapeHalfActive]:[SLOPE_OUT,64,landscapeHalfActive]);
   const n=trackPoints.length,rows=offsets.length,cold=theme.id==='snow'||theme.id==='ice';
   const pos=[],uvs=[],indices=[];
-  let maxOuterGap=0;
+  let maxOuterGap=0,maxCrossGrade=0;
   for(const side of[-1,1]){
     const sideBase=pos.length/3;
     for(let i=0;i<n;i++){
       const p=trackPoints[i],r=trackRights[i];
+      let previousY=null,previousLat=null;
       for(let row=0;row<rows;row++){
         const lat=offsets[row],x=p.x+r.x*lat*side,z=p.z+r.z*lat*side;
         const ripple=Math.sin(cumDist[i]*0.018+row*1.7+side)*0.28*(row/(rows-1));
         let baseY=p.y+DROP_DEEP-0.08+ripple;
-        if(cold){
-          const radial=(lat-SLOPE_OUT)/(landscapeHalfActive-SLOPE_OUT);
-          const blendT=clamp((radial-0.18)/0.82,0,1),blend=blendT*blendT*(3-2*blendT);
-          baseY=lerp(baseY,landscapeFloorY,blend);
-        }
         const terrainY=safeTerrainHeight(i,x,z,baseY);
+        if(previousY!==null)maxCrossGrade=Math.max(maxCrossGrade,Math.abs(terrainY-previousY)/(lat-previousLat));
+        previousY=terrainY;previousLat=lat;
         if(row===rows-1)maxOuterGap=Math.max(maxOuterGap,Math.abs(terrainY-landscapeFloorY));
         pos.push(x,terrainY,z);
         uvs.push((lat-SLOPE_OUT)/26,cumDist[i]/26);
@@ -1100,8 +1114,28 @@ function buildTerrainRibbon(material){
   geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
   geo.setIndex(indices);geo.computeVertexNormals();
   const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;mesh.userData.safeTerrain=true;
-  terrainClosureStats={maxOuterGap:Number(maxOuterGap.toFixed(2)),closed:!cold||maxOuterGap<0.2};
+  terrainClosureStats={maxOuterGap:Number(maxOuterGap.toFixed(2)),maxCrossGrade:Number(maxCrossGrade.toFixed(3)),closed:!cold};
   return mesh;
+}
+function buildTerrainClosureSkirt(material){
+  const n=trackPoints.length,pos=[],uvs=[],indices=[],sampleIndices=[],stride=isTouch?6:5;
+  for(let i=0;i<n;i+=stride)sampleIndices.push(i);
+  for(const side of[-1,1]){
+    const base=pos.length/3;
+    for(const i of sampleIndices){
+      const p=trackPoints[i],r=trackRights[i],lat=landscapeHalfActive;
+      const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side;
+      const ripple=Math.sin(cumDist[i]*0.018+4*1.7+side)*0.28;
+      const top=safeTerrainHeight(i,x,z,p.y+DROP_DEEP-0.08+ripple);
+      pos.push(x,top,z,x,landscapeFloorY-0.08,z);uvs.push(cumDist[i]/34,1,cumDist[i]/34,0);
+    }
+    for(let sample=0;sample<sampleIndices.length;sample++){
+      const next=(sample+1)%sampleIndices.length,a=base+sample*2,b=a+1,c=base+next*2,d=c+1;
+      indices.push(a,c,b,b,c,d);
+    }
+  }
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));geo.setIndex(indices);geo.computeVertexNormals();
+  const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;mesh.userData.terrainClosure=true;terrainClosureStats.closed=true;return mesh;
 }
 function buildRoadUnderside(material){
   const n=trackPoints.length,pos=[],uvs=[],indices=[];
@@ -1282,7 +1316,7 @@ function buildRoadMeshes(){
     buildRibbon(ROAD_HALF,0.05,roadMaterial,18),
     buildRibbon(ROAD_HALF,0.075,markingMat,18)
   ];
-  if(id==='snow'||id==='ice')roadLayers.push(buildRoadUnderside(bermMaterial));
+  if(id==='snow'||id==='ice')roadLayers.push(buildRoadUnderside(bermMaterial),buildTerrainClosureSkirt(bermMaterial));
   roadLayers.push(buildEmbankment(SLOPE_IN,SLOPE_OUT,bermMaterial,-3.2,0.7),buildEdgeStripe(SLOPE_IN,SLOPE_IN+1.2,stripeMat));
   worldGroup.add(...roadLayers);
   terrainCorridorStats=enforceTerrainCorridor(safeTerrain);
@@ -1400,6 +1434,87 @@ function buildActionSetpieces(){
   }
   for(const mesh of[base,canopy,crowd,masts,billboards]){mesh.instanceMatrix.needsUpdate=true;mesh.castShadow=qualityShadows;worldGroup.add(mesh);}
   actionSetpieceCount=count;
+}
+function makeGableRoofGeometry(){
+  const p=[-.5,-.5,.5,.5,-.5,.5,0,.5,.5,-.5,-.5,-.5,.5,-.5,-.5,0,.5,-.5];
+  const idx=[0,1,2,3,5,4,0,2,5,0,5,3,1,4,5,1,5,2,0,3,4,0,4,1];
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(p,3));geo.setIndex(idx);geo.computeVertexNormals();return geo;
+}
+function pickStructureIndex(fraction){
+  const n=trackPoints.length,target=Math.floor(n*fraction);let best=target,bestScore=Infinity;
+  for(let offset=-54;offset<=54;offset+=3){
+    const idx=(target+offset+n)%n;
+    if(trackIndexGap(idx,0)<42||jumpZones.some(zone=>trackIndexGap(idx,zone.index)<34))continue;
+    const prev=(idx-7+n)%n,next=(idx+7)%n;
+    const rise=Math.abs(trackPoints[next].y-trackPoints[prev].y),turn=1-clamp(trackDirs[prev].dot(trackDirs[next]),-1,1);
+    const score=rise*3.2+turn*90+Math.abs(offset)*0.018;
+    if(score<bestScore){bestScore=score;best=idx;}
+  }
+  return best;
+}
+function buildAlpineStructures(rng){
+  if(theme.id!=='snow'&&theme.id!=='ice')return;
+  const n=trackPoints.length,stoneTex=makeAlpineArchitectureTexture(0,1),hotelTex=makeAlpineArchitectureTexture(0,0),chaletTex=makeAlpineArchitectureTexture(1,0);
+  stoneTex.repeat.set(2,1);
+  const stoneMat=new THREE.MeshStandardMaterial({map:stoneTex,color:0xffffff,roughness:0.94,metalness:0.04});
+  const metalMat=new THREE.MeshStandardMaterial({map:makeAlpineArchitectureTexture(1,1),color:0xbcc5cc,roughness:0.34,metalness:0.72});
+  const lightMat=new THREE.MeshBasicMaterial({color:0xffbd62});
+  const snowMat=new THREE.MeshStandardMaterial({color:0xf3f8fb,roughness:0.92});
+
+  const tunnelSegments=isTouch?6:8,tunnelCenter=pickStructureIndex(0.29),step=2;
+  const wallGeo=new THREE.BoxGeometry(1.25,5.4,6.3),roofGeo=new THREE.BoxGeometry(ROAD_HALF*2+3.7,1.0,6.3),lightGeo=new THREE.BoxGeometry(0.16,0.18,4.9);
+  const archGeo=new THREE.TorusGeometry(ROAD_HALF+1.25,0.52,3,8,Math.PI);
+  const walls=new THREE.InstancedMesh(wallGeo,stoneMat,tunnelSegments*2),roofs=new THREE.InstancedMesh(roofGeo,stoneMat,tunnelSegments);
+  const arches=new THREE.InstancedMesh(archGeo,metalMat,tunnelSegments),lights=new THREE.InstancedMesh(lightGeo,lightMat,tunnelSegments*2);
+  const dummy=new THREE.Object3D();let wallIndex=0,lightIndex=0;
+  for(let k=0;k<tunnelSegments;k++){
+    const idx=(tunnelCenter+(k-Math.floor(tunnelSegments/2))*step+n)%n,p=trackPoints[idx],r=trackRights[idx],yaw=trackYaws[idx];
+    for(const side of[-1,1]){
+      dummy.position.set(p.x+r.x*side*(ROAD_HALF+1.35),p.y+2.7,p.z+r.z*side*(ROAD_HALF+1.35));dummy.rotation.set(0,yaw,0);dummy.scale.set(1,1,1);dummy.updateMatrix();walls.setMatrixAt(wallIndex++,dummy.matrix);
+      dummy.position.set(p.x+r.x*side*7.2,p.y+4.55,p.z+r.z*side*7.2);dummy.updateMatrix();lights.setMatrixAt(lightIndex++,dummy.matrix);
+    }
+    dummy.position.set(p.x,p.y+7.25,p.z);dummy.rotation.set(0,yaw,0);dummy.scale.set(1,1,1);dummy.updateMatrix();roofs.setMatrixAt(k,dummy.matrix);
+    dummy.position.set(p.x,p.y+3.25,p.z);dummy.scale.set(1,0.43,1);dummy.updateMatrix();arches.setMatrixAt(k,dummy.matrix);
+  }
+  for(const mesh of[walls,roofs,arches,lights]){mesh.instanceMatrix.needsUpdate=true;mesh.castShadow=qualityShadows&&mesh!==lights;worldGroup.add(mesh);}
+  tunnelSectionCount=tunnelSegments;
+
+  underpassCount=isTouch?1:2;
+  const deckGeo=new THREE.BoxGeometry(ROAD_HALF*2+9,1.15,7.2),supportGeo=new THREE.BoxGeometry(1.2,6.1,2.1),railGeo=new THREE.BoxGeometry(ROAD_HALF*2+9,0.52,0.34),capGeo=new THREE.BoxGeometry(ROAD_HALF*2+9,0.16,7.2);
+  const decks=new THREE.InstancedMesh(deckGeo,stoneMat,underpassCount),supports=new THREE.InstancedMesh(supportGeo,stoneMat,underpassCount*2);
+  const rails=new THREE.InstancedMesh(railGeo,metalMat,underpassCount*2),caps=new THREE.InstancedMesh(capGeo,snowMat,underpassCount);let supportIndex=0,railIndex=0;
+  for(let k=0;k<underpassCount;k++){
+    const idx=pickStructureIndex(k===0?0.57:0.82),p=trackPoints[idx],r=trackRights[idx],d=trackDirs[idx],yaw=trackYaws[idx];
+    dummy.position.set(p.x,p.y+6.35,p.z);dummy.rotation.set(0,yaw,0);dummy.scale.set(1,1,1);dummy.updateMatrix();decks.setMatrixAt(k,dummy.matrix);
+    dummy.position.y=p.y+7.0;dummy.updateMatrix();caps.setMatrixAt(k,dummy.matrix);
+    for(const side of[-1,1]){
+      dummy.position.set(p.x+r.x*side*(ROAD_HALF+2.65),p.y+3.05,p.z+r.z*side*(ROAD_HALF+2.65));dummy.updateMatrix();supports.setMatrixAt(supportIndex++,dummy.matrix);
+      dummy.position.set(p.x+d.x*side*3.3,p.y+7.08,p.z+d.z*side*3.3);dummy.updateMatrix();rails.setMatrixAt(railIndex++,dummy.matrix);
+    }
+  }
+  for(const mesh of[decks,supports,rails,caps]){mesh.instanceMatrix.needsUpdate=true;mesh.castShadow=qualityShadows;worldGroup.add(mesh);}
+
+  const hotelMat=new THREE.MeshStandardMaterial({map:hotelTex,emissiveMap:hotelTex,emissive:0x5b3217,emissiveIntensity:0.2,roughness:0.78});
+  const chaletMat=new THREE.MeshStandardMaterial({map:chaletTex,emissiveMap:chaletTex,emissive:0x5b3217,emissiveIntensity:0.2,roughness:0.82});
+  alpineWindowMaterials.push(hotelMat,chaletMat);
+  const roofUnit=makeGableRoofGeometry(),hotelIdx=pickStructureIndex(0.45),hp=trackPoints[hotelIdx],hr=trackRights[hotelIdx],hotelSide=1,hotelLat=68;
+  const hx=hp.x+hr.x*hotelLat*hotelSide,hz=hp.z+hr.z*hotelLat*hotelSide,hGround=landscapeGroundAt(hotelIdx,hotelLat,hx,hz);
+  if(isSceneryClear(hotelIdx,hx,hz,30)){
+    const hotel=new THREE.Group(),body=new THREE.Mesh(new THREE.BoxGeometry(30,12,14),hotelMat),roof=new THREE.Mesh(roofUnit,snowMat),awning=new THREE.Mesh(new THREE.BoxGeometry(7,0.38,2.3),metalMat);
+    body.position.y=6;roof.position.y=14.5;roof.scale.set(33,5,17);awning.position.set(0,5.0,-7.6);hotel.add(body,roof,awning);
+    hotel.position.set(hx,hGround,hz);hotel.rotation.y=trackYaws[hotelIdx];hotel.userData.alpineHotel=true;worldGroup.add(hotel);sceneryExclusionZones.push({x:hx,z:hz,radius:25});alpineBuildingCount++;
+  }
+
+  const chaletTarget=isTouch?4:7,chaletBodies=new THREE.InstancedMesh(new THREE.BoxGeometry(12,6,9),chaletMat,chaletTarget),chaletRoofs=new THREE.InstancedMesh(roofUnit,snowMat,chaletTarget);let placed=0;
+  for(let k=0;k<chaletTarget;k++){
+    const idx=(hotelIdx+48+k*Math.floor(n/chaletTarget*0.72))%n,p=trackPoints[idx],r=trackRights[idx],side=k%2===0?-1:1,lat=43+(k%3)*8;
+    const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side,ground=landscapeGroundAt(idx,lat,x,z),s=0.82+rng()*0.25;
+    if(!isSceneryClear(idx,x,z,25))continue;
+    dummy.position.set(x,ground+3*s,z);dummy.rotation.set(0,trackYaws[idx],0);dummy.scale.set(s,s,s);dummy.updateMatrix();chaletBodies.setMatrixAt(placed,dummy.matrix);
+    dummy.position.set(x,ground+8.2*s,z);dummy.scale.set(13.5*s,4.3*s,10.5*s);dummy.updateMatrix();chaletRoofs.setMatrixAt(placed,dummy.matrix);
+    sceneryExclusionZones.push({x,z,radius:12*s});placed++;
+  }
+  chaletBodies.count=placed;chaletRoofs.count=placed;chaletBodies.instanceMatrix.needsUpdate=true;chaletRoofs.instanceMatrix.needsUpdate=true;worldGroup.add(chaletBodies,chaletRoofs);alpineBuildingCount+=placed;
 }
 function scatterSimple(rng,geometry,material,count,minLat,maxLat,minS,maxS,yCenterFactor,scaleY,step,chance){
   const n=trackPoints.length,dummy=new THREE.Object3D();
@@ -1522,7 +1637,7 @@ function buildCityProps(rng){
   }
 }
 function makeTieredPineGeometry(){
-  const pos=[],uvs=[],segments=5;
+  const pos=[],uvs=[],segments=4;
   const tiers=[[-3.0,0.75,2.7],[-1.28,2.15,2.18],[0.38,3.38,1.58]];
   const vertex=(x,y,z,u,v)=>{pos.push(x,y,z);uvs.push(u,v);};
   for(const[bottom,top,radius]of tiers){
@@ -1558,21 +1673,22 @@ function buildEnvironment(rng){
   buildBirds();
 
   if(obj==='forest'||obj==='snow'){
-    const max=isTouch?360:800;let idx=0;
     const winter=obj==='snow';
+    const max=winter?(isTouch?520:900):(isTouch?360:800);let idx=0;
     const trunkTex=winter?makeSnowPerformanceTexture(1,0):null;
     const branchTex=winter?makeSnowPerformanceTexture(0,0):foliageTex;
-    const trunk=new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35,0.5,3.5,6,1,winter),
+    const trunkGeo=winter?new THREE.CylinderGeometry(0.35,0.5,3.5,4,1,true):new THREE.CylinderGeometry(0.35,0.5,3.5,6,1,false);
+    const trunk=new THREE.InstancedMesh(trunkGeo,
       new THREE.MeshStandardMaterial({map:trunkTex,color:winter?0xe5e8e9:0x5b3a21,roughness:1}),max);
     const leaf=new THREE.InstancedMesh(winter?makeTieredPineGeometry():new THREE.ConeGeometry(2.4,6,7),
       new THREE.MeshStandardMaterial({map:branchTex,color:0xffffff,roughness:0.94,flatShading:true}),max);
-    for(let i=0;i<n&&idx<max;i+=2){
-      if(rng()<(winter?0.68:0.76)){
-        const placements=1+(rng()<(winter?0.55:0.62)?1:0);
+    for(let i=0;i<n&&idx<max;i+=(winter?1:2)){
+      if(rng()<(winter?0.52:0.76)){
+        const placements=1+(rng()<(winter?0.52:0.62)?1:0);
         for(let j=0;j<placements&&idx<max;j++){
-          const side=((i+j)%2===0)?-1:1,lat=SHOULDER_HALF+5+rng()*58;
+          const side=((i+j)%2===0)?-1:1,lat=SHOULDER_HALF+5+rng()*(winter?96:58);
           const owner=(i+j)%n,p=trackPoints[owner],r=trackRights[owner];
-          const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side,y=p.y+groundDrop(lat),s=0.72+rng()*1.08;
+          const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side,y=landscapeGroundAt(owner,lat,x,z),s=0.72+rng()*1.08;
           if(!isSceneryClear(owner,x,z))continue;
           dummy.position.set(x,y+1.75*s,z);dummy.scale.set(s,s,s);dummy.rotation.set(0,rng()*TAU,0);
           dummy.updateMatrix();trunk.setMatrixAt(idx,dummy.matrix);
@@ -1586,6 +1702,7 @@ function buildEnvironment(rng){
     trunk.castShadow=qualityShadows&&!winter;leaf.castShadow=qualityShadows&&!winter;
     worldGroup.add(trunk,leaf);
     vegetationInstanceCount+=idx;
+    if(winter)alpineTreeCount=idx;
   }
   if(obj==='desert'){
     const max=isTouch?200:420;let rockIdx=0,cactusIdx=0;
@@ -1636,10 +1753,11 @@ function buildEnvironment(rng){
     buildCityProps(rng);
   }
 
+  const coldVegetation=theme.id==='snow'||theme.id==='ice';
   vegetationInstanceCount+=scatterSimple(rng,new THREE.ConeGeometry(1.0,1.8,6),new THREE.MeshStandardMaterial({map:foliageTex,color:0xffffff,roughness:1,flatShading:true}),
-    isTouch?120:260,SHOULDER_HALF+1,SHOULDER_HALF+36,0.7,1.9,0.5,1,2,0.78);
+    coldVegetation?(isTouch?105:220):(isTouch?120:260),SHOULDER_HALF+1,SHOULDER_HALF+36,0.7,1.9,0.5,1,2,0.78);
   if(theme.id!=='neon')vegetationInstanceCount+=scatterSimple(rng,new THREE.ConeGeometry(0.48,1.0,5),new THREE.MeshStandardMaterial({map:foliageTex,color:0xffffff,roughness:1,flatShading:true}),
-    isTouch?180:420,SHOULDER_HALF+2,SHOULDER_HALF+52,0.35,1.05,0.5,0.85,1,0.72);
+    coldVegetation?(isTouch?150:355):(isTouch?180:420),SHOULDER_HALF+2,SHOULDER_HALF+52,0.35,1.05,0.5,0.85,1,0.72);
   const rockColor=theme.id==='ice'?0xbfd8e6:(theme.id==='desert'?0x9a7b5a:0x6b7280);
   scatterSimple(rng,new THREE.DodecahedronGeometry(0.9,0),new THREE.MeshStandardMaterial({color:rockColor,roughness:1,flatShading:true}),
     isTouch?30:80,SHOULDER_HALF+0.5,SHOULDER_HALF+35,0.4,2.2,0.35,0.8);
@@ -1784,7 +1902,7 @@ function minimumDistanceToTrack(x,z){
   return minimum;
 }
 function safeTerrainHeight(ownerIndex,x,z,baseY){
-  const radius=theme.id==='snow'?108:(theme.id==='ice'?94:TERRAIN_HALF);
+  const cold=theme.id==='snow'||theme.id==='ice',radius=theme.id==='snow'?165:(theme.id==='ice'?148:TERRAIN_HALF);
   const localWindow=Math.max(20,Math.floor(trackPoints.length*0.024));
   let y=baseY,carved=false;
   for(const index of nearbyTrackIndices(x,z,radius)){
@@ -1792,12 +1910,19 @@ function safeTerrainHeight(ownerIndex,x,z,baseY){
     const q=trackPoints[index],distance=Math.hypot(x-q.x,z-q.z);
     if(distance>=radius)continue;
     const safeY=q.y+groundDrop(distance)-0.22;
-    if(safeY<y){y=safeY;carved=true;}
+    if(safeY<y){
+      const blend=cold?weatherSmooth((radius-distance)/(radius-(SHOULDER_HALF+10))):1;
+      const softened=lerp(baseY,safeY,blend);
+      if(softened<y){y=softened;carved=true;}
+    }
   }
   if(carved)terrainCarveCount++;
   return y;
 }
 function isSceneryClear(ownerIndex,x,z,clearance=SHOULDER_HALF+7){
+  for(const zone of sceneryExclusionZones){
+    if(Math.hypot(x-zone.x,z-zone.z)<zone.radius+clearance*0.35){sceneryRejectCount++;return false;}
+  }
   const localWindow=Math.max(20,Math.floor(trackPoints.length*0.024));
   for(const index of nearbyTrackIndices(x,z,clearance)){
     if(trackIndexGap(ownerIndex,index)<=localWindow)continue;
@@ -1871,7 +1996,7 @@ function applyJumpProfiles(cfg){
 function buildTrack(cfg){
   const buildStarted=performance.now();
   currentTrackCfg=cfg;theme=THEMES[cfg.theme];
-  landscapeHalfActive=theme.id==='snow'?210:(theme.id==='ice'?185:LANDSCAPE_HALF);
+  landscapeHalfActive=theme.id==='snow'?420:(theme.id==='ice'?360:LANDSCAPE_HALF);
   clearWorld();applyTheme();
   skidMat.color.set(theme.id==='mud'?0x241609:(theme.id==='snow'||theme.id==='ice'?0x8fa9bb:0x0a0a0a));
 
@@ -1887,7 +2012,7 @@ function buildTrack(cfg){
   const cpCount=layout.radial.length,base=330+rng()*75;
   const f1=2+Math.floor(rng()*3),f2=5+Math.floor(rng()*3);
   const p1=rng()*TAU,p2=rng()*TAU,a1=70+rng()*80,a2=15+rng()*30;
-  const hillAmp=theme.id==='neon'?8.0:(theme.id==='desert'?20.0:(theme.id==='snow'||theme.id==='ice'?30.0:(theme.id==='mud'?27.0:25.0)));
+  const hillAmp=theme.id==='neon'?8.0:(theme.id==='desert'?20.0:(theme.id==='snow'?20.0:(theme.id==='ice'?22.0:(theme.id==='mud'?27.0:25.0))));
   const f3=1+Math.floor(rng()*2),f4=3+Math.floor(rng()*3),f5=8+Math.floor(rng()*5),f6=14+Math.floor(rng()*6);
   const p3=rng()*TAU,p4=rng()*TAU,p5=rng()*TAU,p6=rng()*TAU;
 
@@ -1900,7 +2025,7 @@ function buildTrack(cfg){
     cps.push(new THREE.Vector3(Math.cos(ang)*r-Math.sin(ang)*tangent,y,Math.sin(ang)*r+Math.cos(ang)*tangent));
   }
   const curve=new THREE.CatmullRomCurve3(cps,true,'catmullrom',0.5);
-  const N=isTouch?620:850;
+  const N=isTouch?620:((theme.id==='snow'||theme.id==='ice')?740:850);
   let pts=curve.getSpacedPoints(N);
   if(pts.length>1&&pts[0].distanceTo(pts[pts.length-1])<2)pts.pop();
   trackPoints=pts;
@@ -1931,6 +2056,7 @@ function buildTrack(cfg){
   buildRoadMeshes();
   buildStartLine();
   buildGantry();
+  buildAlpineStructures(rng);
   buildEnvironment(rng);
   buildRaceLandmarks();
   buildJumpFeatures();
@@ -1984,6 +2110,7 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
     :new THREE.MeshPhysicalMaterial({map:glassTex,color:0x41546f,metalness:0.5,roughness:0.11,clearcoat:0.9,clearcoatRoughness:0.08,transparent:true,opacity:0.86});
   const chrome=new THREE.MeshStandardMaterial({map:makeVehicleDetailTexture(1,0),color:0xd7dbe0,metalness:0.95,roughness:0.2});
   const carbonMat=new THREE.MeshStandardMaterial({map:isPlayer?makeAlpineWeatherTexture(1,1):makePerformanceDetailTexture(0,0),color:0xffffff,metalness:0.56,roughness:0.26});
+  const alpinePanelMat=isPlayer?new THREE.MeshStandardMaterial({map:makeAlpineArchitectureTexture(1,1),color:0xffffff,emissiveMap:makeAlpineArchitectureTexture(1,1),emissive:0x5d0808,emissiveIntensity:0.62,metalness:0.58,roughness:0.24}):carbonMat;
   const wheelDetailMat=new THREE.MeshStandardMaterial({map:makePerformanceDetailTexture(1,0),color:0xc7cbd0,metalness:0.82,roughness:0.24});
   const grilleDetailMat=new THREE.MeshStandardMaterial({map:makePerformanceDetailTexture(0,1),color:0xffffff,metalness:0.45,roughness:0.5});
   const titaniumMat=new THREE.MeshStandardMaterial({map:makePerformanceDetailTexture(1,1),color:0xffffff,metalness:0.92,roughness:0.22});
@@ -2022,7 +2149,7 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
     const f=new THREE.Mesh(fenderGeo,paint);f.position.set(x,0.82,z);f.castShadow=shadow;if(highDetail)group.add(f);
     const arch=new THREE.Mesh(archGeo,trim);arch.position.set(x,0.49,z);arch.rotation.y=Math.PI/2;if(highDetail)group.add(arch);
   }
-  const wing=new THREE.Mesh(new THREE.BoxGeometry(modelVariant===2?2.18:1.95,0.1,modelVariant===0?0.38:0.55),highDetail?carbonMat:paint);wing.position.set(0,1.18,-2.08);wing.castShadow=shadow;group.add(wing);
+  const wing=new THREE.Mesh(new THREE.BoxGeometry(modelVariant===2?2.2:2.04,0.08,modelVariant===0?0.34:0.46),highDetail?carbonMat:paint);wing.position.set(0,1.19,-2.04);wing.rotation.x=-0.055;wing.castShadow=shadow;group.add(wing);
   const supL=new THREE.Mesh(new THREE.BoxGeometry(0.1,0.35,0.12),trim);supL.position.set(-0.7,0.96,-2.08);if(highDetail)group.add(supL);
   const supR=supL.clone();supR.position.x=0.7;if(highDetail)group.add(supR);
   const scoop=new THREE.Mesh(new THREE.BoxGeometry(0.5,0.16,0.55),trim);scoop.position.set(0,1.10,1.55);if(highDetail)group.add(scoop);
@@ -2035,8 +2162,8 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
   }
   const hl1=new THREE.Mesh(new THREE.BoxGeometry(0.38,0.18,0.08),headMat);hl1.position.set(-0.62,0.74,2.16);group.add(hl1);
   const hl2=hl1.clone();hl2.position.x=0.62;group.add(hl2);
-  const tl1=new THREE.Mesh(new THREE.BoxGeometry(0.42,0.16,0.08),tailMat);tl1.position.set(-0.65,0.76,-2.16);group.add(tl1);
-  const tl2=tl1.clone();tl2.position.x=0.65;group.add(tl2);
+  const tl1=new THREE.Mesh(new THREE.BoxGeometry(0.56,0.13,0.08),tailMat);tl1.position.set(-0.59,0.77,-2.16);group.add(tl1);
+  const tl2=tl1.clone();tl2.position.x=0.59;group.add(tl2);
   const rev1=new THREE.Mesh(new THREE.BoxGeometry(0.16,0.1,0.085),reverseMat);rev1.position.set(-0.28,0.75,-2.17);if(microDetail)group.add(rev1);
   const rev2=rev1.clone();rev2.position.x=0.28;if(microDetail)group.add(rev2);
   const fog1=new THREE.Mesh(new THREE.BoxGeometry(0.22,0.12,0.06),
@@ -2050,7 +2177,7 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
   const antenna=new THREE.Mesh(new THREE.CylinderGeometry(0.02,0.02,0.5,5),trim);antenna.position.set(0.55,1.72,-0.7);if(microDetail)group.add(antenna);
   const grille=new THREE.Mesh(new THREE.BoxGeometry(1.25,0.24,0.05),grilleDetailMat);
   grille.position.set(0,0.63,2.34);if(highDetail)group.add(grille);
-  const rearFascia=new THREE.Mesh(new THREE.BoxGeometry(1.18,0.2,0.05),grilleDetailMat);
+  const rearFascia=new THREE.Mesh(new THREE.BoxGeometry(1.32,0.23,0.05),isPlayer?alpinePanelMat:grilleDetailMat);
   rearFascia.position.set(0,0.61,-2.34);if(highDetail)group.add(rearFascia);
   const skidPlate=new THREE.Mesh(new THREE.BoxGeometry(1.45,0.08,0.72),titaniumMat);skidPlate.position.set(0,0.24,1.86);skidPlate.rotation.x=-0.12;if(highDetail)group.add(skidPlate);
   const bumperBar=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.045,1.68,8),trim);bumperBar.rotation.z=Math.PI/2;bumperBar.position.set(0,0.49,2.40);if(microDetail)group.add(bumperBar);
@@ -2094,11 +2221,11 @@ function createCar(isPlayer,color,num,indexOffset,lateral){
       const canard=new THREE.Mesh(new THREE.BoxGeometry(0.42,0.045,0.32),carbonMat);canard.position.set(side*0.86,0.48,2.28);canard.rotation.z=side*0.08;group.add(canard);
       const fin=new THREE.Mesh(new THREE.BoxGeometry(0.045,0.22,0.46),carbonMat);fin.position.set(side*0.53,0.39,-2.18);group.add(fin);
     }
-    const rearLightBar=new THREE.Mesh(new THREE.BoxGeometry(0.8,0.055,0.05),tailMat);rearLightBar.position.set(0,0.84,-2.18);group.add(rearLightBar);
+    const rearLightBar=new THREE.Mesh(new THREE.BoxGeometry(1.26,0.065,0.05),tailMat);rearLightBar.position.set(0,0.85,-2.18);group.add(rearLightBar);
     for(const side of[-1,1]){
       const aeroTunnel=new THREE.Mesh(new THREE.BoxGeometry(0.42,0.075,0.58),titaniumMat);
       aeroTunnel.position.set(side*0.54,0.255,-2.02);aeroTunnel.rotation.z=side*0.035;group.add(aeroTunnel);
-      const quarterVent=new THREE.Mesh(new THREE.BoxGeometry(0.34,0.13,0.06),carbonMat);
+      const quarterVent=new THREE.Mesh(new THREE.BoxGeometry(0.44,0.15,0.06),alpinePanelMat);
       quarterVent.position.set(side*0.72,0.87,-2.16);quarterVent.rotation.z=side*0.05;group.add(quarterVent);
     }
   }
@@ -3192,6 +3319,7 @@ function updateWeather(dt){
   scene.fog.near=lerp(baseNear,cold?24:36,weatherState.fog*0.9);scene.fog.far=lerp(baseFar,cold?245:310,weatherState.fog*0.9);
   dirLight.intensity=theme.sunIntensity*lerp(1,0.28,weatherState.storm)*lerp(1,0.52,weatherState.night)+flash*4.4;
   hemiLight.intensity=theme.hemi*lerp(1,0.48,weatherState.night)+flash*0.7;rimLight.intensity=lerp(theme.id==='neon'?0.92:0.56,1.08,weatherState.night)+flash*1.8;
+  for(const mat of alpineWindowMaterials)mat.emissiveIntensity=0.16+weatherState.night*0.92+weatherState.storm*0.12+flash*0.35;
   renderer.toneMappingExposure=(theme.id==='neon'?1.08:((cold)?0.86:(theme.id==='desert'?0.94:0.98)))*lerp(1,0.7,weatherState.night)+flash*0.16;
   if(skyDome){skyDome.material.color.set(0xffffff).lerp(cold?COLD_STORM_COLOR:RAIN_STORM_COLOR,weatherState.storm*0.34).lerp(NIGHT_SKY_COLOR,weatherState.night*0.72);}
   if(weatherCloudDay){weatherCloudDay.material.opacity=weatherState.storm*(1-weatherState.night)*0.78;weatherCloudDay.visible=weatherCloudDay.material.opacity>0.015;weatherCloudDay.rotation.y+=dt*0.012;}
