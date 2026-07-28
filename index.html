@@ -345,6 +345,7 @@ let state='menu', time=0, raceTime=0, lapStartTime=0, bestLap=null, lastLap=null
 let cars=[], player=null, currentTrackCfg=null, theme=null;
 let trackPoints=[], trackDirs=[], trackRights=[], trackYaws=[], cumDist=[], totalLength=1;
 let trackBounds={minX:0,maxX:0,minZ:0,maxZ:0};
+let trackSpatialGrid=new Map(),trackClearanceStats={minCenterline:999,roadConflicts:0},terrainCarveCount=0,sceneryRejectCount=0;
 let powerups=[], oilSlicks=[], paceNotes=[], clouds=[], birds=[], jumpZones=[], raceLandmarkCount=0, actionSetpieceCount=0, arcadeSectionCount=0, vegetationInstanceCount=0;
 let countdownStart=0, countdownNum=4, countdownActive=false;
 let speechEnabled=true, speechPriority=0, deVoice=null;
@@ -975,6 +976,7 @@ function clearWorld(){
   worldGroup=new THREE.Group();
   scene.add(worldGroup);
   powerups=[];oilSlicks=[];clouds=[];birds=[];jumpZones=[];raceLandmarkCount=0;actionSetpieceCount=0;arcadeSectionCount=0;vegetationInstanceCount=0;
+  trackSpatialGrid=new Map();trackClearanceStats={minCenterline:999,roadConflicts:0};terrainCarveCount=0;sceneryRejectCount=0;
   resetSkidMesh();
 }
 function applyTheme(){
@@ -1003,6 +1005,36 @@ function buildRibbon(halfWidth,yOffset,material,uvScale){
   geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
   geo.setIndex(indices);geo.computeVertexNormals();
   const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;
+  return mesh;
+}
+function buildTerrainRibbon(material){
+  const n=trackPoints.length,offsets=[SLOPE_OUT,64,LANDSCAPE_HALF],rows=offsets.length;
+  const pos=[],uvs=[],indices=[];
+  for(const side of[-1,1]){
+    const sideBase=pos.length/3;
+    for(let i=0;i<n;i++){
+      const p=trackPoints[i],r=trackRights[i];
+      for(let row=0;row<rows;row++){
+        const lat=offsets[row],x=p.x+r.x*lat*side,z=p.z+r.z*lat*side;
+        const ripple=Math.sin(cumDist[i]*0.018+row*1.7+side)*0.28*(row/(rows-1));
+        const baseY=p.y+DROP_DEEP-0.08+ripple;
+        pos.push(x,safeTerrainHeight(i,x,z,baseY),z);
+        uvs.push((lat-SLOPE_OUT)/26,cumDist[i]/26);
+      }
+    }
+    for(let i=0;i<n;i++){
+      const next=(i+1)%n;
+      for(let row=0;row<rows-1;row++){
+        const a=sideBase+i*rows+row,b=a+1,c=sideBase+next*rows+row,d=c+1;
+        indices.push(a,c,b,b,c,d);
+      }
+    }
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
+  geo.setIndex(indices);geo.computeVertexNormals();
+  const mesh=new THREE.Mesh(geo,material);mesh.receiveShadow=true;mesh.userData.safeTerrain=true;
   return mesh;
 }
 function buildEmbankment(innerHalf,outerHalf,material,outerBase,heightVar){
@@ -1111,7 +1143,7 @@ function buildRoadMeshes(){
   landscapeBase.receiveShadow=true;landscapeBase.userData.landscapeBase=true;worldGroup.add(landscapeBase);
 
   worldGroup.add(
-    buildRibbon(LANDSCAPE_HALF,-3.8,terrainMaterial,26),
+    buildTerrainRibbon(terrainMaterial),
     buildRibbon(SHOULDER_HALF,-0.02,shoulderMaterial,18),
     buildRibbon(ROAD_HALF,0.05,roadMaterial,18),
     buildRibbon(ROAD_HALF,0.075,markingMat,18),
@@ -1244,7 +1276,9 @@ function scatterSimple(rng,geometry,material,count,minLat,maxLat,minS,maxS,yCent
       const lat=minLat+rng()*(maxLat-minLat);
       const p=trackPoints[i],r=trackRights[i];
       const s=minS+rng()*(maxS-minS),sy=s*(scaleY||1);
-      dummy.position.set(p.x+r.x*lat*side,p.y+groundDrop(lat)+sy*(yCenterFactor||0.5),p.z+r.z*lat*side);
+      const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side;
+      if(!isSceneryClear(i,x,z))continue;
+      dummy.position.set(x,p.y+groundDrop(lat)+sy*(yCenterFactor||0.5),z);
       dummy.scale.set(s,sy,s);dummy.rotation.set(0,rng()*TAU,0);
       dummy.updateMatrix();
       mesh.setMatrixAt(idx++,dummy.matrix);
@@ -1307,7 +1341,9 @@ function buildCityProps(rng){
     const specIndex=Math.floor(rng()*specs.length),spec=specs[specIndex];
     const side=(i%56===0)?-1:1,lat=SHOULDER_HALF+2+rng()*7;
     const p=trackPoints[i],r=trackRights[i],sprite=new THREE.Sprite(materials[specIndex]);
-    sprite.position.set(p.x+r.x*lat*side,p.y+groundDrop(lat)+spec.h*0.48,p.z+r.z*lat*side);
+    const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side;
+    if(!isSceneryClear(i,x,z))continue;
+    sprite.position.set(x,p.y+groundDrop(lat)+spec.h*0.48,z);
     sprite.scale.set(spec.w,spec.h,1);worldGroup.add(sprite);
   }
 }
@@ -1338,8 +1374,9 @@ function buildEnvironment(rng){
         const placements=1+(rng()<0.62?1:0);
         for(let j=0;j<placements&&idx<max;j++){
           const side=((i+j)%2===0)?-1:1,lat=SHOULDER_HALF+5+rng()*58;
-          const p=trackPoints[(i+j)%n],r=trackRights[(i+j)%n];
+          const owner=(i+j)%n,p=trackPoints[owner],r=trackRights[owner];
           const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side,y=p.y+groundDrop(lat),s=0.72+rng()*1.08;
+          if(!isSceneryClear(owner,x,z))continue;
           dummy.position.set(x,y+1.75*s,z);dummy.scale.set(s,s,s);dummy.rotation.set(0,rng()*TAU,0);
           dummy.updateMatrix();trunk.setMatrixAt(idx,dummy.matrix);
           dummy.position.set(x,y+3.5*s+3*s,z);dummy.updateMatrix();leaf.setMatrixAt(idx,dummy.matrix);
@@ -1362,6 +1399,7 @@ function buildEnvironment(rng){
         const side=rng()<0.5?-1:1,lat=SHOULDER_HALF+6+rng()*50;
         const p=trackPoints[i],r=trackRights[i];
         const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side,y=p.y+groundDrop(lat),s=0.7+rng()*1.2;
+        if(!isSceneryClear(i,x,z))continue;
         if(rng()<0.55&&rockIdx<max){
           dummy.position.set(x,y+0.8*s,z);dummy.scale.set(s,s*0.8,s);dummy.rotation.set(rng()*TAU,rng()*TAU,rng()*TAU);
           dummy.updateMatrix();rocks.setMatrixAt(rockIdx++,dummy.matrix);
@@ -1386,7 +1424,9 @@ function buildEnvironment(rng){
       if(rng()<0.88){
         const side=(i%12===0)?-1:1,lat=SHOULDER_HALF+2+rng()*8;
         const p=trackPoints[i],r=trackRights[i];
-        dummy.position.set(p.x+r.x*lat*side,p.y+groundDrop(lat)+5,p.z+r.z*lat*side);
+        const x=p.x+r.x*lat*side,z=p.z+r.z*lat*side;
+        if(!isSceneryClear(i,x,z))continue;
+        dummy.position.set(x,p.y+groundDrop(lat)+5,z);
         dummy.scale.set(1,0.8+rng()*0.6,1);dummy.rotation.set(0,rng()*TAU,0);
         dummy.updateMatrix();
         if((i/6)%2===0&&cyanIdx<max)cyan.setMatrixAt(cyanIdx++,dummy.matrix);
@@ -1499,6 +1539,61 @@ function computeTrackBounds(){
     if(p.z>trackBounds.maxZ)trackBounds.maxZ=p.z;
   }
 }
+function trackIndexGap(a,b){
+  const direct=Math.abs(a-b);
+  return Math.min(direct,trackPoints.length-direct);
+}
+function buildTrackSpatialGrid(){
+  const cellSize=36;
+  trackSpatialGrid=new Map();
+  for(let i=0;i<trackPoints.length;i++){
+    const p=trackPoints[i],key=`${Math.floor(p.x/cellSize)},${Math.floor(p.z/cellSize)}`;
+    if(!trackSpatialGrid.has(key))trackSpatialGrid.set(key,[]);
+    trackSpatialGrid.get(key).push(i);
+  }
+}
+function nearbyTrackIndices(x,z,radius){
+  const cellSize=36,minX=Math.floor((x-radius)/cellSize),maxX=Math.floor((x+radius)/cellSize);
+  const minZ=Math.floor((z-radius)/cellSize),maxZ=Math.floor((z+radius)/cellSize),result=[];
+  for(let gx=minX;gx<=maxX;gx++)for(let gz=minZ;gz<=maxZ;gz++){
+    const bucket=trackSpatialGrid.get(`${gx},${gz}`);
+    if(bucket)result.push(...bucket);
+  }
+  return result;
+}
+function safeTerrainHeight(ownerIndex,x,z,baseY){
+  const radius=SHOULDER_HALF+18,localWindow=Math.max(20,Math.floor(trackPoints.length*0.024));
+  let y=baseY,carved=false;
+  for(const index of nearbyTrackIndices(x,z,radius)){
+    if(trackIndexGap(ownerIndex,index)<=localWindow)continue;
+    const q=trackPoints[index],distance=Math.hypot(x-q.x,z-q.z);
+    if(distance>=radius)continue;
+    const safeY=q.y+groundDrop(distance)-0.22;
+    if(safeY<y){y=safeY;carved=true;}
+  }
+  if(carved)terrainCarveCount++;
+  return y;
+}
+function isSceneryClear(ownerIndex,x,z,clearance=SHOULDER_HALF+7){
+  const localWindow=Math.max(20,Math.floor(trackPoints.length*0.024));
+  for(const index of nearbyTrackIndices(x,z,clearance)){
+    if(trackIndexGap(ownerIndex,index)<=localWindow)continue;
+    const q=trackPoints[index];
+    if(Math.hypot(x-q.x,z-q.z)<clearance){sceneryRejectCount++;return false;}
+  }
+  return true;
+}
+function computeTrackClearanceStats(){
+  const n=trackPoints.length,localWindow=Math.max(20,Math.floor(n*0.024));
+  let minCenterline=Infinity,roadConflicts=0;
+  for(let i=0;i<n;i+=2)for(let j=i+2;j<n;j+=2){
+    if(trackIndexGap(i,j)<=localWindow)continue;
+    const a=trackPoints[i],b=trackPoints[j],distance=Math.hypot(a.x-b.x,a.z-b.z);
+    minCenterline=Math.min(minCenterline,distance);
+    if(distance<ROAD_HALF*2+2)roadConflicts++;
+  }
+  return{minCenterline:Number(minCenterline.toFixed(2)),roadConflicts};
+}
 function applyArcadeSections(cfg){
   const n=trackPoints.length,snapshot=trackPoints.map(p=>p.clone());
   const sections={
@@ -1605,6 +1700,8 @@ function buildTrack(cfg){
   for(let i=0;i<n-1;i++)cumDist[i+1]=cumDist[i]+trackPoints[i].distanceTo(trackPoints[i+1]);
   totalLength=cumDist[n-1]+trackPoints[n-1].distanceTo(trackPoints[0]);
 
+  buildTrackSpatialGrid();
+  trackClearanceStats=computeTrackClearanceStats();
   computeTrackBounds();
   buildRoadMeshes();
   buildStartLine();
